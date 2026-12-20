@@ -12,6 +12,11 @@ export async function GET(req: Request) {
   const year = parseInt(url.searchParams.get("year") || new Date().getFullYear().toString());
   const month = url.searchParams.get("month");
 
+  // Migración automática: añadir columna professionalAliases si no existe (multi-pro)
+  try {
+    await db.$executeRaw`ALTER TABLE "Plan" ADD COLUMN IF NOT EXISTS "professionalAliases" TEXT NOT NULL DEFAULT '';`;
+  } catch {}
+
   let where: any = { companyId };
   if (year) {
     where.date = { startsWith: year.toString() };
@@ -60,7 +65,7 @@ export async function POST(req: Request) {
       // Mismo profesional: sobrescribir (actualizar nota si viene)
       const plan = await db.plan.update({
         where: { id: existing.id },
-        data: { professionalAlias: body.professionalAlias },
+        data: { professionalAlias: body.professionalAlias, professionalAliases: body.professionalAliases || "" },
       });
       return NextResponse.json(plan);
     }
@@ -71,6 +76,7 @@ export async function POST(req: Request) {
         date: body.date,
         turn: body.turn,
         professionalAlias: body.professionalAlias,
+        professionalAliases: body.professionalAliases || "",
       },
     });
     return NextResponse.json(plan, { status: 201 });

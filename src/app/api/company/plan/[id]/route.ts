@@ -8,12 +8,12 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
   const { id } = await params;
   const body = await req.json();
 
-  // Update professionalAlias only
-  if (body.professionalAlias !== undefined) {
-    const plan = await db.plan.update({
-      where: { id },
-      data: { professionalAlias: body.professionalAlias },
-    });
+  // Update professionalAlias + professionalAliases (multi-pro, ej. "JM,AS")
+  if (body.professionalAlias !== undefined || body.professionalAliases !== undefined) {
+    const data: any = {};
+    if (body.professionalAlias !== undefined) data.professionalAlias = body.professionalAlias;
+    if (body.professionalAliases !== undefined) data.professionalAliases = body.professionalAliases;
+    const plan = await db.plan.update({ where: { id }, data });
     return NextResponse.json(plan);
   }
 

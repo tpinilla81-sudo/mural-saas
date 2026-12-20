@@ -37,6 +37,7 @@ interface PlanEntry {
   date: string;
   turn: string;
   professionalAlias: string;
+  professionalAliases?: string; // CSV con todos los pros (ej. "JM,AS") — opcional para compatibilidad
 }
 
 interface AvisoEntry {
@@ -769,8 +770,11 @@ export default function DiarioTab() {
                     const isToday = f === todayStr;
 
                     // Multi-select visibility filter: dim cells where assigned pro is not in visiblePros
-                    const visMatchM = !planM || visiblePros.size === 0 || visiblePros.has(planM.professionalAlias);
-                    const visMatchT = !planT || visiblePros.size === 0 || visiblePros.has(planT.professionalAlias);
+                    // Multi-pro: un plan puede tener varios pros (CSV professionalAliases) — se muestra si CUALQUIERA pasa el filtro
+                    const aliasesM: string[] = planM ? ((planM as any).professionalAliases ? (planM as any).professionalAliases.split(",").map((s: string) => s.trim()).filter(Boolean) : [planM.professionalAlias]) : [];
+                    const aliasesT: string[] = planT ? ((planT as any).professionalAliases ? (planT as any).professionalAliases.split(",").map((s: string) => s.trim()).filter(Boolean) : [planT.professionalAlias]) : [];
+                    const visMatchM = !planM || visiblePros.size === 0 || aliasesM.some(a => visiblePros.has(a));
+                    const visMatchT = !planT || visiblePros.size === 0 || aliasesT.some(a => visiblePros.has(a));
 
                     const dimCell = !visMatchM && !visMatchT;
 
@@ -779,6 +783,12 @@ export default function DiarioTab() {
                     const proNameM = proMObj ? `${proMObj.firstName || ''} ${proMObj.lastName || ''}`.trim() : '';
                     const proTObj = planT ? proByAlias.get(planT.professionalAlias) : null;
                     const proNameT = proTObj ? `${proTObj.firstName || ''} ${proTObj.lastName || ''}`.trim() : '';
+                    // Multi-pro: nombres completos de TODOS los pros (para el tooltip)
+                    const allNamesM = aliasesM.map(a => { const p = proByAlias.get(a); return p ? `${p.firstName || ''} ${p.lastName || ''}`.trim() : a; }).join(" + ");
+                    const allNamesT = aliasesT.map(a => { const p = proByAlias.get(a); return p ? `${p.firstName || ''} ${p.lastName || ''}`.trim() : a; }).join(" + ");
+                    // Multi-pro: si hay más de 1 pro, el slot crece en altura (sin h fija, con min-h)
+                    const multiM = aliasesM.length > 1;
+                    const multiT = aliasesT.length > 1;
 
                     return (
                       <td key={i} className={`diario-cell border-b-2 border-white/90 ${cellH} ${cellW} p-0.5 sm:p-1 ${we ? "bg-purple-500/15" : ""} ${fest ? "bg-red-500/20" : ""} ${isToday && !we && !fest ? "ring-1 ring-amber-500/50" : ""} ${dimCell ? "opacity-20" : ""} ${dropCell === `${sede.id}-${f}` ? "!ring-2 !ring-inset !ring-amber-400 bg-amber-500/20" : ""}`}
@@ -797,7 +807,7 @@ export default function DiarioTab() {
                                 e.dataTransfer.effectAllowed = "move";
                               }}
                               onDragEnd={() => setDropCell(null)}
-                              className={`${viewMode === "compact" ? "h-4 sm:h-5" : "h-5 sm:h-6"} w-[85%] rounded flex items-center justify-center ${textSize} font-bold cursor-pointer transition animate-[fadeIn_.25s_ease-out] ${
+                              className={`${multiM ? "min-h-6 sm:min-h-7 flex-wrap py-0.5 px-0.5" : viewMode === "compact" ? "h-4 sm:h-5" : "h-5 sm:h-6"} w-[85%] rounded flex items-center justify-center ${textSize} font-bold cursor-pointer transition animate-[fadeIn_.25s_ease-out] ${
                                 avisoM ? getAvisoColor(avisoM.reason) :
                                 planM ? "text-black border border-white" : "text-white/20 border border-white/5"
                               } ${!visMatchM ? "opacity-30" : ""}`}
@@ -805,9 +815,9 @@ export default function DiarioTab() {
                                 background: avisoM ? undefined : (planM ? sede.color : "transparent"),
                                 borderLeft: (avisoM || planM) ? undefined : "2px solid #3b82f6"
                               }}
-                              title={avisoM ? `${avisoM.reason || "Aviso"}${avisoM.professionalId ? " - " + (proById.get(avisoM.professionalId)?.alias || "") : " (sede)"}${avisoM.note ? `\n📝 ${avisoM.note}` : ""}\nClick: borrar o mover · arrastra a otro día` : planM ? `${planM.professionalAlias} - ${proNameM}\nClick: borrar o mover · arrastra a otro día` : "Mañana (sin asignar)"}
+                              title={avisoM ? `${avisoM.reason || "Aviso"}${avisoM.professionalId ? " - " + (proById.get(avisoM.professionalId)?.alias || "") : " (sede)"}${avisoM.note ? `\n📝 ${avisoM.note}` : ""}\nClick: borrar o mover · arrastra a otro día` : planM ? `${aliasesM.join(" + ")} - ${allNamesM}\nClick: borrar o mover · arrastra a otro día` : "Mañana (sin asignar)"}
                             >
-                              {avisoM ? getAvisoLabel(avisoM.reason) : (planM?.professionalAlias || "M")}
+                              {avisoM ? getAvisoLabel(avisoM.reason) : (planM ? aliasesM.join("/") : "M")}
                             </div>
                           )}
                           {sede.afternoonEnabled && (
@@ -821,7 +831,7 @@ export default function DiarioTab() {
                                 e.dataTransfer.effectAllowed = "move";
                               }}
                               onDragEnd={() => setDropCell(null)}
-                              className={`${viewMode === "compact" ? "h-4 sm:h-5" : "h-5 sm:h-6"} w-[85%] rounded flex items-center justify-center ${textSize} font-bold cursor-pointer transition animate-[fadeIn_.25s_ease-out] ${
+                              className={`${multiT ? "min-h-6 sm:min-h-7 flex-wrap py-0.5 px-0.5" : viewMode === "compact" ? "h-4 sm:h-5" : "h-5 sm:h-6"} w-[85%] rounded flex items-center justify-center ${textSize} font-bold cursor-pointer transition animate-[fadeIn_.25s_ease-out] ${
                                 avisoT ? getAvisoColor(avisoT.reason) :
                                 planT ? "text-black border border-white" : "text-white/20 border border-white/5"
                               } ${!visMatchT ? "opacity-30" : ""}`}
@@ -829,9 +839,9 @@ export default function DiarioTab() {
                                 background: avisoT ? undefined : (planT ? sede.color : "transparent"),
                                 borderLeft: (avisoT || planT) ? undefined : "2px solid #f59e0b"
                               }}
-                              title={avisoT ? `${avisoT.reason || "Aviso"}${avisoT.professionalId ? " - " + (proById.get(avisoT.professionalId)?.alias || "") : " (sede)"}${avisoT.note ? `\n📝 ${avisoT.note}` : ""}\nClick: borrar o mover · arrastra a otro día` : planT ? `${planT.professionalAlias} - ${proNameT}\nClick: borrar o mover · arrastra a otro día` : "Tarde (sin asignar)"}
+                              title={avisoT ? `${avisoT.reason || "Aviso"}${avisoT.professionalId ? " - " + (proById.get(avisoT.professionalId)?.alias || "") : " (sede)"}${avisoT.note ? `\n📝 ${avisoT.note}` : ""}\nClick: borrar o mover · arrastra a otro día` : planT ? `${aliasesT.join(" + ")} - ${allNamesT}\nClick: borrar o mover · arrastra a otro día` : "Tarde (sin asignar)"}
                             >
-                              {avisoT ? getAvisoLabel(avisoT.reason) : (planT?.professionalAlias || "T")}
+                              {avisoT ? getAvisoLabel(avisoT.reason) : (planT ? aliasesT.join("/") : "T")}
                             </div>
                           )}
                         </div>

@@ -18,6 +18,7 @@ interface PlanEntry {
   date: string;
   turn: string;
   professionalAlias: string;
+  professionalAliases?: string; // CSV con todos los pros (ej. "JM,AS") — opcional para compatibilidad
   notes?: string;
   order?: number; // orden manual dentro del día; -1/undefined = auto (M→T→ambas)
 }
@@ -62,10 +63,12 @@ export default function MensualTab() {
   const [loaded, setLoaded] = useState(false);
 
   // Note editor modal: open when a card is clicked
-  const [noteModal, setNoteModal] = useState<{ planId: string; sedeId: string; sedeName: string; sedeTask: string; proName: string; professionalAlias: string; date: string; turn: string } | null>(null);
+  const [noteModal, setNoteModal] = useState<{ planId: string; sedeId: string; sedeName: string; sedeTask: string; proName: string; professionalAlias: string; professionalAliases: string; date: string; turn: string } | null>(null);
   // Estado editable de sede/profesional del modal (cambia al abrir el modal)
   const [editSedeId, setEditSedeId] = useState("");
   const [editProAlias, setEditProAlias] = useState("");
+  // Multi-profesional: Set de aliases seleccionados (el primero = professionalAlias principal)
+  const [editProsSet, setEditProsSet] = useState<Set<string>>(new Set());
   const [noteText, setNoteText] = useState("");
   const [noteSaving, setNoteSaving] = useState(false);
 
@@ -437,12 +440,19 @@ export default function MensualTab() {
       sedeTask: sede.task,
       proName,
       professionalAlias: plan.professionalAlias,
+      professionalAliases: (plan as any).professionalAliases || "",
       date: plan.date,
       turn: plan.turn,
     });
     // Inicializar los desplegables con los valores actuales
     setEditSedeId(sede.id);
     setEditProAlias(plan.professionalAlias);
+    // Multi-pro: si la tarjeta ya tiene varios, cargarlos; si no, solo el principal
+    const aliasesCSV = (plan as any).professionalAliases || "";
+    const initialSet = aliasesCSV
+      ? new Set(aliasesCSV.split(",").map((s: string) => s.trim()).filter(Boolean))
+      : new Set([plan.professionalAlias]);
+    setEditProsSet(initialSet);
     loadAvisoState(plan.notes || "");
     setNoteText(stripAvisoToken(plan.notes || ""));
     setPlanMoveDate(plan.date);
@@ -454,35 +464,37 @@ export default function MensualTab() {
     setNoteText("");
   };
 
-  // Guardar cambios de sede y profesional de la tarjeta (desplegables).
+  // Guardar cambios de sede y profesional(es) de la tarjeta (desplegables + chips multi).
   // Si se cambia la sede y ya existe otro turno en esa sede/fecha/turno (de otro pro),
   // la API devuelve 409 y mostramos el error sin tocar el turno existente.
   const saveSedePro = async () => {
     if (!noteModal) return;
     const sedeCambiada = editSedeId !== noteModal.sedeId;
-    const proCambiado = editProAlias !== noteModal.professionalAlias;
+    // CSV de los aliases seleccionados en el orden en que se marcaron (el 1º = principal)
+    const aliasesArr = Array.from(editProsSet).filter(Boolean);
+    const aliasesCSV = aliasesArr.join(",");
+    const proCambiado = aliasesCSV !== (noteModal.professionalAliases || noteModal.professionalAlias);
     if (!sedeCambiada && !proCambiado) return; // nada que guardar
+    const mainAlias = aliasesArr[0] || noteModal.professionalAlias;
     setNoteSaving(true);
     try {
       if (sedeCambiada) {
         // Cambiar sede = borrar y crear en la nueva (no hay endpoint directo para cambiar sedeId)
-        // 1. Borrar el turno actual
         const del = await fetch(`/api/company/plan/${noteModal.planId}`, { method: "DELETE" });
         if (!del.ok) { alert("No se pudo borrar el turno original."); return; }
-        // 2. Crear en la nueva sede (la API comprueba conflictos)
         const r = await fetch("/api/company/plan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sedeId: editSedeId, date: noteModal.date, turn: noteModal.turn, professionalAlias: editProAlias }),
+          body: JSON.stringify({ sedeId: editSedeId, date: noteModal.date, turn: noteModal.turn, professionalAlias: mainAlias, professionalAliases: aliasesCSV }),
         });
         const body = await r.json();
         if (!r.ok) {
-          // Conflicto: el turno existente en el destino no se sobrescribe. Recrear el original.
           if (body.conflict) {
+            // Recrear el original para no perder la tarjeta
             await fetch("/api/company/plan", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ sedeId: noteModal.sedeId, date: noteModal.date, turn: noteModal.turn, professionalAlias: noteModal.professionalAlias }),
+              body: JSON.stringify({ sedeId: noteModal.sedeId, date: noteModal.date, turn: noteModal.turn, professionalAlias: noteModal.professionalAlias, professionalAliases: noteModal.professionalAliases || "" }),
             });
             alert(`⚠️ No se puede cambiar la sede: ya existe un turno de ${body.existingPro} en esa sede/fecha/turno. La tarjeta original no se ha tocado.`);
             return;
@@ -490,7 +502,6 @@ export default function MensualTab() {
           alert("No se pudo crear el turno en la nueva sede: " + (body.error || ""));
           return;
         }
-        // Restaurar la nota si la tenía
         const finalNote = buildAvisoNote(noteText, avisoOn, clampAvisoDays(avisoDays), selectedNames(), avisoRawTokenRef.current);
         if (finalNote && finalNote.trim()) {
           try {
@@ -501,13 +512,6 @@ export default function MensualTab() {
             });
           } catch {}
         }
-        // Actualizar state local: el plan anterior desaparece y se crea uno nuevo
-        setPlans(prev => {
-          const sinViejo = prev.filter(p => p.id !== noteModal.planId);
-          const sede = sedes.find(s => s.id === editSedeId);
-          return [...sinViejo, { ...noteModal, id: body.id, sedeId: editSedeId, sedeName: sede?.name || "", sedeTask: sede?.task || "", professionalAlias: editProAlias, proName: editProAlias }];
-        });
-        // Actualizar el modal con el nuevo id y datos
         const sede = sedes.find(s => s.id === editSedeId);
         setNoteModal({
           ...noteModal,
@@ -515,26 +519,25 @@ export default function MensualTab() {
           sedeId: editSedeId,
           sedeName: sede?.name || "",
           sedeTask: sede?.task || "",
-          professionalAlias: editProAlias,
-          proName: editProAlias,
+          professionalAlias: mainAlias,
+          professionalAliases: aliasesCSV,
+          proName: aliasesArr.join(" + "),
         });
-        alert(`✅ Cambiado a ${sede?.name || ''} / ${sede?.task || ''}`);
+        alert(`✅ Cambiado a ${sede?.name || ''} / ${sede?.task || ''} · ${aliasesArr.join(" + ")}`);
       } else if (proCambiado) {
-        // Solo cambiar profesional (sin cambiar sede) — PUT con professionalAlias
+        // Solo cambiar profesional(es) — PUT con professionalAlias + professionalAliases
         const r = await fetch(`/api/company/plan/${noteModal.planId}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ professionalAlias: editProAlias }),
+          body: JSON.stringify({ professionalAlias: mainAlias, professionalAliases: aliasesCSV }),
         });
         if (!r.ok) {
           const body = await r.json();
           alert("No se pudo cambiar el profesional: " + (body.error || ""));
           return;
         }
-        // Actualizar state local
-        setPlans(prev => prev.map(p => p.id === noteModal.planId ? { ...p, professionalAlias: editProAlias } : p));
-        setNoteModal({ ...noteModal, professionalAlias: editProAlias, proName: editProAlias });
-        alert(`✅ Profesional cambiado a ${editProAlias}`);
+        setNoteModal({ ...noteModal, professionalAlias: mainAlias, professionalAliases: aliasesCSV, proName: aliasesArr.join(" + ") });
+        alert(`✅ Profesional(es): ${aliasesArr.join(" + ")}`);
       }
     } catch (e: any) {
       alert("Error: " + (e?.message || String(e)));
@@ -1163,13 +1166,23 @@ export default function MensualTab() {
       const sedeIdx = sedes.findIndex(x => x.id === sede.id);
       const dayPlans = plans.filter((p: PlanEntry) => p.sedeId === sede.id && p.date === f);
       dayPlans.forEach((p: PlanEntry) => {
-        if (!selectedPros.has(p.professionalAlias)) return;
+        // Multi-profesional: calcular los aliases ANTES del filtro (si la tarjeta tiene
+        // varios pros, se muestra si CUALQUIERA de ellos pasa el filtro)
+        const aliasesCSV0 = (p as any).professionalAliases || "";
+        const aliasesArr0 = aliasesCSV0 ? aliasesCSV0.split(",").map((s: string) => s.trim()).filter(Boolean) : [p.professionalAlias];
+        if (selectedPros.size > 0 && !aliasesArr0.some(a => selectedPros.has(a))) return;
         // Card filter by note presence
         const hasNoteCard = !!(p.notes && p.notes.trim());
         if (cardFilter === "nota" && !hasNoteCard) return;
         if (cardFilter === "sin" && hasNoteCard) return;
         const pro = professionals.find((x: any) => x.alias === p.professionalAlias);
-        const nombre = pro ? `${pro.firstName} ${pro.lastName}` : p.professionalAlias;
+        // Multi-profesional: si la tarjeta tiene varios (CSV), mostrar "Nombre1 + Nombre2"
+        const aliasesCSV = aliasesCSV0;
+        const aliasesArr = aliasesArr0;
+        const nombre = aliasesArr.map(a => {
+          const x = professionals.find((y: any) => y.alias === a);
+          return x ? `${x.firstName} ${x.lastName}` : a;
+        }).join(" + ");
         const hasM = p.turn === "MANANA" || p.turn === "AMBOS";
         const hasT = p.turn === "TARDE" || p.turn === "AMBOS";
         const turnWord = p.turn === "MANANA" ? "MAÑANA" : p.turn === "TARDE" ? "TARDE" : "MAÑANA Y TARDE";
@@ -1789,21 +1802,41 @@ export default function MensualTab() {
                 ))}
               </select>
             </div>
-            {/* PROFESIONAL — desplegable con todos los profesionales */}
+            {/* PROFESIONALES — chips multi-seleccionables (varios pros en la misma casilla) */}
             <div>
-              <label className="block text-[11px] font-extrabold text-gray-700 uppercase mb-1.5">PROFESIONAL</label>
-              <select
-                value={editProAlias}
-                onChange={e => setEditProAlias(e.target.value)}
-                className="w-full px-3 py-2 bg-gray-50 border-2 border-gray-300 focus:border-amber-500 focus:bg-white rounded-lg text-sm text-gray-900 font-medium outline-none transition"
-              >
-                {professionals.map(p => (
-                  <option key={p.id} value={p.alias}>{p.alias} — {p.firstName} {p.lastName}</option>
-                ))}
-              </select>
+              <label className="block text-[11px] font-extrabold text-gray-700 uppercase mb-1.5">
+                PROFESIONALES — toca para añadir/quitar (varios permitidos)
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {professionals.map(p => {
+                  const selected = editProsSet.has(p.alias);
+                  return (
+                    <button
+                      key={p.id}
+                      onClick={() => {
+                        const n = new Set(editProsSet);
+                        if (n.has(p.alias)) {
+                          // No dejar quitar el último profesional
+                          if (n.size <= 1) return;
+                          n.delete(p.alias);
+                        } else {
+                          n.add(p.alias);
+                        }
+                        setEditProsSet(n);
+                      }}
+                      disabled={noteSaving}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition border-2 ${selected ? "bg-gray-900 text-white border-gray-900" : "bg-white text-gray-600 border-gray-300 hover:border-gray-900"}`}
+                      title={selected ? "Quitar de esta casilla" : "Añadir a esta casilla"}
+                    >{selected ? "✓ " : ""}{p.alias}</button>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] text-gray-500 font-bold mt-1">
+                Seleccionados: {Array.from(editProsSet).join(" + ") || "ninguno"}
+              </p>
             </div>
             {/* Botón aplicar cambios de sede/pro */}
-            {(editSedeId !== noteModal.sedeId || editProAlias !== noteModal.professionalAlias) && (
+            {(editSedeId !== noteModal.sedeId || Array.from(editProsSet).filter(Boolean).join(",") !== (noteModal.professionalAliases || noteModal.professionalAlias)) && (
               <button
                 onClick={saveSedePro}
                 disabled={noteSaving}

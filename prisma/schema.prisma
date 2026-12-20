@@ -187,7 +187,8 @@ model Plan {
   sedeId            String
   date              String   // YYYY-MM-DD
   turn              String   // MANANA | TARDE
-  professionalAlias String
+  professionalAlias String             // profesional principal (el primero)
+  professionalAliases String @default("") // CSV con TODOS los profesionales (ej. "JM,AS") — "" = solo professionalAlias
   notes             String   @default("") // free-form note shown when clicking the card
   order             Int      @default(-1) // orden manual dentro del día (mensual); -1 = auto (M→T→ambas)
   createdAt         DateTime @default(now())
