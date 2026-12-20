@@ -12,7 +12,7 @@ export async function GET() {
     const constraints = await db.$queryRaw<{ conname: string; def: string }[]>`
       SELECT conname, pg_get_constraintdef(oid) AS def
       FROM pg_constraint
-      WHERE conrelid = 'Plan'::regclass AND contype IN ('u','p')`;
+      WHERE conrelid = '"Plan"'::regclass AND contype IN ('u','p')`;
     const indexes = await db.$queryRaw<{ indexname: string; indexdef: string }[]>`
       SELECT i.relname AS indexname, pg_get_indexdef(ix.indexrelid) AS indexdef
       FROM pg_index ix

@@ -33,7 +33,7 @@ export async function ensurePlanMultiCardMigration(force = false) {
     const uniques = await db.$queryRaw<{ conname: string; def: string }[]>`
       SELECT conname, pg_get_constraintdef(oid) AS def
       FROM pg_constraint
-      WHERE conrelid = 'Plan'::regclass AND contype = 'u'`;
+      WHERE conrelid = '"Plan"'::regclass AND contype = 'u'`;
     for (const u of uniques) {
       const d = norm(u.def);
       if (d === "unique(sedeid,date,turn)") {
@@ -81,7 +81,7 @@ export async function ensurePlanMultiCardMigration(force = false) {
     //    O como índice (por una ejecución anterior); comprobar en ambos sitios.
     const hasNewC = await db.$queryRaw<{ n: number }[]>`
       SELECT COUNT(*)::int AS n FROM pg_constraint
-      WHERE conrelid = 'Plan'::regclass AND contype = 'u' AND conname = 'Plan_sedeId_date_turn_professionalAlias_key'`;
+      WHERE conrelid = '"Plan"'::regclass AND contype = 'u' AND conname = 'Plan_sedeId_date_turn_professionalAlias_key'`;
     const hasNewI = await db.$queryRaw<{ n: number }[]>`
       SELECT COUNT(*)::int AS n FROM pg_indexes
       WHERE tablename = 'Plan' AND indexname = 'Plan_sedeId_date_turn_professionalAlias_key'`;
