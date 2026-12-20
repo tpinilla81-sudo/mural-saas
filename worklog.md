@@ -2450,3 +2450,25 @@ Work Log Task 86 (editor editable):
 
 Stage Summary:
 - Editor de tarjeta ampliado: ahora puedes cambiar SEDE y PROFESIONAL con desplegables (sin texto libre), además del TURNO, NOTA, MOVER y COPIAR que ya existían. Ya no hace falta borrar y hacer de nuevo. La API comprueba conflictos y NO sobrescribe turnos de otros profesionales (eso era el bug que hacia que "la app cambiaba cosas sola").
+
+---
+Task ID: 88
+Agent: main
+Task: "que se puedan poner mas de un profesional en un casilla porque pueden ser que a veces se necesite, la tarjeta se mantiene en tamaño, crece el diario"
+
+Work Log:
+- Schema: Plan.professionalAliases (CSV, ej. "JM,AS") — el professionalAlias sigue siendo el principal (el primero). Migración automática: ALTER TABLE ADD COLUMN IF NOT EXISTS en el GET /api/company/plan.
+- API: PUT /api/company/plan/[id] y POST /api/company/plan aceptan professionalAliases (junto a professionalAlias).
+- Editor de tarjeta (Mensual): el select de PROFESIONAL se reemplaza por CHIPS multi-seleccionables — cada profesional es un chip que se toca para añadir/quitar (✓ marcado). No deja quitar el último profesional (mínimo 1). Contador "Seleccionados: JM + AS". El botón APLICAR CAMBIO guarda el CSV y actualiza la tarjeta.
+- Tarjeta mensual: muestra "Nombre1 + Nombre2" cuando hay varios (ej. "J. Murillo + A. Samper").
+- Filtro de profesionales: una tarjeta multi-pro se muestra si CUALQUIERA de sus pros pasa el filtro.
+- Diario: cada slot muestra todos los aliases separados por "/" (ej. "JM/AS"). Con multi-pro, el slot CRECE en altura (min-h-6 sm:min-h-7 + flex-wrap en lugar de h fija). Tooltip con todos los nombres completos.
+- Commit 0e75752 → Vercel 200.
+- E2E PRODUCCIÓN:
+  * POST con professionalAliases "JM,AS" → 201, guardado ✓
+  * Tarjeta mensual: "MAÑANAVIT / Consulta VIT - J. Murillo + A. Samper" ✓ (los dos pros visibles)
+  * Editor: 11 chips de profesionales, 2 marcados (AS, JM), "Seleccionados: JM + AS" ✓
+  * Limpieza: turno de prueba borrado ✓
+
+Stage Summary:
+- Una casilla puede tener VARIOS profesionales. En el editor de tarjeta (botón derecho → Editar), los profesionales son chips que se tocan para añadir/quitar. La tarjeta muestra "Nombre1 + Nombre2" y mantiene su tamaño en el mensual; en el Diario el slot crece en altura para mostrar "JM/AS". El primer profesional del chip es el principal (para conflictos y validaciones).
