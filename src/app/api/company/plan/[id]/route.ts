@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireCompanyAdmin, getSessionUser } from "@/lib/api-auth";
 import { db } from "@/lib/db";
+import { ensurePlanMultiCardMigration } from "@/lib/plan-migration";
 
 // Task 90: una tarjeta = UN profesional. NUNCA se fusionan tarjetas:
 // dos profesionales en la misma casilla son dos tarjetas independientes.
@@ -10,6 +11,7 @@ import { db } from "@/lib/db";
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { error, status, user } = await requireCompanyAdmin();
   if (error) return NextResponse.json({ error }, { status });
+  await ensurePlanMultiCardMigration();
   const { id } = await params;
   const body = await req.json();
 

@@ -1,10 +1,13 @@
 import { NextResponse } from "next/server";
 import { requireCompanyAdmin } from "@/lib/api-auth";
 import { db } from "@/lib/db";
+import { ensurePlanMultiCardMigration } from "@/lib/plan-migration";
 
 export async function POST(req: Request) {
   const { error, status, user } = await requireCompanyAdmin();
   if (error) return NextResponse.json({ error }, { status });
+
+  await ensurePlanMultiCardMigration();
 
   const companyId = user!.companyId!;
   const body = await req.json(); // { assignments: [{ sedeId, date, turn, professionalAlias, professionalAliases? }], removals: [id] }

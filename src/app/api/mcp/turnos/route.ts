@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireApiKey } from "@/lib/api-auth";
 import { db } from "@/lib/db";
+import { ensurePlanMultiCardMigration } from "@/lib/plan-migration";
 
 // GET /api/mcp/turnos?fecha=YYYY-MM-DD — lista de turnos (planes) de un día.
 // Si no se pasa fecha, devuelve los próximos 7 días desde hoy.
@@ -44,6 +45,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const { error, status, companyId } = await requireApiKey("write");
   if (error) return NextResponse.json({ error }, { status });
+  await ensurePlanMultiCardMigration();
   try {
     const body = await req.json();
     const fecha = body.fecha;
