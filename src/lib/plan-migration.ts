@@ -23,8 +23,13 @@ export async function ensurePlanMultiCardMigration(force = false) {
   try {
     await db.$executeRaw`ALTER TABLE "Plan" ADD COLUMN IF NOT EXISTS "professionalAliases" TEXT NOT NULL DEFAULT '';`;
 
-    // 2a. Unique CONSTRAINTS de exactamente (sedeId,date,turn). pg_get_constraintdef solo
-    //     entrecomilla los identificadores camelCase, ej: UNIQUE ("sedeId", date, turn)
+    // 2a. Soltar por NOMBRE exacto (el estándar de Prisma) — constraint o índice
+    await db.$executeRawUnsafe(`ALTER TABLE "Plan" DROP CONSTRAINT IF EXISTS "Plan_sedeId_date_turn_key"`);
+    await db.$executeRawUnsafe(`DROP INDEX IF EXISTS "Plan_sedeId_date_turn_key"`);
+
+    // 2b. Unique CONSTRAINTS de exactamente (sedeId,date,turn) por definición, por si el
+    //     nombre no es el estándar. pg_get_constraintdef solo entrecomilla los
+    //     identificadores camelCase, ej: UNIQUE ("sedeId", date, turn)
     const uniques = await db.$queryRaw<{ conname: string; def: string }[]>`
       SELECT conname, pg_get_constraintdef(oid) AS def
       FROM pg_constraint
@@ -36,7 +41,7 @@ export async function ensurePlanMultiCardMigration(force = false) {
       }
     }
 
-    // 2b. Unique INDEXES de exactamente (sedeId,date,turn) — la unique vieja puede ser un
+    // 2c. Unique INDEXES de exactamente (sedeId,date,turn) — la unique vieja puede ser un
     //     índice único en vez de una constraint (no aparece en pg_constraint).
     const idxs = await db.$queryRaw<{ indexname: string; indexdef: string }[]>`
       SELECT i.relname AS indexname, pg_get_indexdef(ix.indexrelid) AS indexdef
