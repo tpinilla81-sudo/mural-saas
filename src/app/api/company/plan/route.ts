@@ -64,41 +64,51 @@ export async function POST(req: Request) {
     }
     const notes = typeof body.notes === "string" ? body.notes.slice(0, 2000) : "";
 
-    // Pros que ya tienen tarjeta en esta casilla
-    const cell = await db.plan.findMany({
-      where: { sedeId: body.sedeId, date: body.date, turn: body.turn },
-      select: { professionalAlias: true },
-    });
-    const cellPros = new Set(cell.map((c: { professionalAlias: string }) => c.professionalAlias));
-    const toCreate = aliases.filter((a: string) => !cellPros.has(a));
-    const duplicates = aliases.filter((a: string) => cellPros.has(a));
-
-    const created: any[] = [];
-    for (const a of toCreate) {
-      created.push(await db.plan.create({
-        data: { companyId, sedeId: body.sedeId, date: body.date, turn: body.turn, professionalAlias: a, professionalAliases: "", notes },
-      }));
+    // Intento de creación (filtrando los pros que YA están en la casilla).
+    // Si un create dispara P2002 SIN que haya duplicado real del mismo pro, es que la
+    // unique vieja (una por casilla) seguía viva en esta instancia: se fuerza la migración
+    // y se reintenta una vez (auto-reparación, Task 90).
+    const attempt = async () => {
+      const cell = await db.plan.findMany({
+        where: { sedeId: body.sedeId, date: body.date, turn: body.turn },
+        select: { professionalAlias: true },
+      });
+      const cellPros = new Set(cell.map((c: { professionalAlias: string }) => c.professionalAlias));
+      const toCreate = aliases.filter((a: string) => !cellPros.has(a));
+      const duplicates = aliases.filter((a: string) => cellPros.has(a));
+      const created: any[] = [];
+      for (const a of toCreate) {
+        created.push(await db.plan.create({
+          data: { companyId, sedeId: body.sedeId, date: body.date, turn: body.turn, professionalAlias: a, professionalAliases: "", notes },
+        }));
+      }
+      return { cellPros: [...cellPros] as string[], toCreate, duplicates, created };
+    };
+    let out;
+    try {
+      out = await attempt();
+    } catch (e: any) {
+      if (e?.code !== "P2002") throw e;
+      await ensurePlanMultiCardMigration(true);
+      out = await attempt();
     }
-    if (created.length === 0) {
+    if (out.created.length === 0) {
       return NextResponse.json({
-        error: `${duplicates.join(", ")} ya tiene${duplicates.length === 1 ? "" : "n"} tarjeta en esa casilla (${body.date}, ${body.turn}). No se duplica.`,
-        duplicates, result: "duplicate",
+        error: `${out.duplicates.join(", ")} ya tiene${out.duplicates.length === 1 ? "" : "n"} tarjeta en esa casilla (${body.date}, ${body.turn}). No se duplica.`,
+        duplicates: out.duplicates, result: "duplicate",
       }, { status: 409 });
     }
-    const first = created[0];
+    const first = out.created[0];
     return NextResponse.json({
       ...first,
-      createdCount: created.length,
-      createdIds: created.map(c => c.id),
-      createdPros: toCreate,
-      duplicates,
-      cellPros: [...cellPros],
+      createdCount: out.created.length,
+      createdIds: out.created.map(c => c.id),
+      createdPros: out.toCreate,
+      duplicates: out.duplicates,
+      cellPros: out.cellPros,
       result: "created",
     }, { status: 201 });
   } catch (e: any) {
-    if (e?.code === "P2002") {
-      return NextResponse.json({ error: "Ese profesional ya tiene tarjeta en esa casilla.", result: "duplicate" }, { status: 409 });
-    }
     return NextResponse.json({ error: "No se pudo crear el turno: " + (e?.message || String(e)) }, { status: 500 });
   }
 }
