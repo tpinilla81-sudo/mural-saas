@@ -2472,3 +2472,42 @@ Work Log:
 
 Stage Summary:
 - Una casilla puede tener VARIOS profesionales. En el editor de tarjeta (botón derecho → Editar), los profesionales son chips que se tocan para añadir/quitar. La tarjeta muestra "Nombre1 + Nombre2" y mantiene su tamaño en el mensual; en el Diario el slot crece en altura para mostrar "JM/AS". El primer profesional del chip es el principal (para conflictos y validaciones).
+
+---
+Task ID: 89
+Agent: main
+Task: "no deja" (captura: Programar turno → JC en Quirófano VIT · LUN 10/1/2028 · Mañana → "No se pudo guardar el turno.") — completar el multi-profesional: añadir pros desde el modal Programar turno
+
+Work Log:
+- CAUSA RAÍZ: el Task 88 añadió el CSV professionalAliases y los chips en el EDITOR de tarjeta, pero el modal "Programar turno" (crear turno nuevo) seguía chocando con el 409 del Task 85 cuando la casilla ya tenía otro pro (el frontend además mostraba el error genérico "No se pudo guardar el turno." sin el mensaje de conflicto). La casilla del bug tenía la tarjeta de JM y julio intentaba añadir JC.
+- Backups ANTES de tocar nada (los snapshots están en download/):
+  * POST /api/company/backup/create en producción: 25 sedes, 11 pros, 1000 planes, 17 avisos, 756 festivos (258 KB) — en el listado de backups de la app.
+  * Snapshot RAW completo vía APIs (todos los campos incl. professionalAliases): 0 planes multi-pro en producción en ese momento.
+- POST /api/company/plan (commit 650bde7): ya NO devuelve 409. Si la casilla está ocupada → AÑADE los pros que falten al CSV de la tarjeta existente (result:"merged", added[], existingPros[]). Acepta notes en el body: al crear se guardan; al fusionar se CONCATENAN con " · " (sin duplicar). Casilla libre → created.
+- PUT /api/company/plan/[id]:
+  * Cambio de turno (chips/editor): si P2002 (ya hay tarjeta en ese turno) → FUSIONA: los pros de esta tarjeta pasan al CSV de la existente, notas concatenadas, esta tarjeta se borra (result:"merged", mergedFrom). Nada se pierde.
+  * Move por fecha: catch P2002 → 409 con mensaje claro "Ya existe una tarjeta en esa sede/fecha/turno de destino".
+- bulk: mismo merge (results.merged/updated/created).
+- MCP /api/mcp/turnos: POST hace merge en casilla ocupada; AMBOS asegura el pro en M y T; desambiguación de sedes homónimas (si el nombre coincide con varias, exige param "tarea" y si no devuelve 409 con la lista de tareas); GET devuelve profesionales[] (lista completa).
+- Backups (create/restore/import): ahora exportan y restauran professionalAliases (ANTES se perdía el multi-pro al restaurar).
+- MensualTab:
+  * savePlanAdd (Programar turno): detecta si la casilla ya tiene tarjeta → confirm "La casilla de Mañana ya tiene tarjeta de JM + JC. ¿Añadir AS a esa tarjeta?" → POST merge → alert con el resultado ("✅ AS añadido a la tarjeta existente (JM + JC + AS)" / "ya estaba" / "tarjeta creada"). El aviso @N va en el POST (al fusionar se concatena). AMOS informa por turno (Mañana: ... Tarde: ...).
+  * copyPlanToDate: clash comparado por CONJUNTO de pros (planAliasesKey), POST lleva el CSV completo → una tarjeta multi-pro se copia entera.
+  * movePlanToDate: clash por conjunto; muestra el error de la API si el PUT choca.
+  * saveSedePro: las notas van en el POST (al fusionar en destino se conservan las dos); informa del merge.
+  * addSiblingTurnFromModal ("Ambos" del editor): lleva el CSV (la tarjeta hermana replica TODOS los pros) e informa del merge.
+  * setPlanTurnFromModal: si la API fusiona, el editor apunta a la tarjeta resultante y avisa.
+  * buildWeekItems (copiar semana): tarjeta multi-pro incluida si CUALQUIERA de sus pros pasa el filtro.
+- E2E API PRODUCCIÓN (scripts/e2e_multipro.mjs, fecha lejana 2030-06-15, limpieza incluida):
+  * POST JC casilla vacía → 201 created ✓
+  * POST JM misma casilla → 200 merged added:[JM] CSV "JC,JM" ✓ (antes 409)
+  * POST JC de nuevo → merged added:[] (idempotente) ✓
+  * POST AT con nota → CSV "JC,JM,AT", nota guardada ✓
+  * PUT turno con colisión TARDE → merged, una sola tarjeta "BM,JC,JM,AT" ✓
+- E2E UI PRODUCCIÓN (agent-browser, flujo EXACTO del bug): Programar turno en 10/1/2028 Quirófano VIT Mañana con AS → confirm "La casilla de Mañana ya tiene tarjeta de JM + JC. ¿Añadir AS a esa tarjeta?" → alert "✅ AS añadido a la tarjeta existente (JM + JC + AS)" → tarjeta renderiza "J. Murillo + J. Castro + A. Samper" ✓. Luego se restauró la tarjeta a "JM,JC" (lo que julio quería).
+- Turno REAL que julio intentaba crear (JC en Quirófano VIT · 10/1/2028 · Mañana) → APLICADO en producción: tarjeta "MAÑANA VIT / QUIROFANO VIT · J. Murillo + J. Castro" ✓.
+- Limpieza de contaminación del test: tarjeta AS del 27/12/2027 (creada por un clic sintético en el + equivocado) borrada; tests 2030 limpios; el resto de la BD intacta (1000 planes).
+- Nota: los errores TS pre-existentes del repo siguen ahí (ignoreBuildErrors:true en next.config.ts); los ficheros tocados quedan limpios con tsc.
+
+Stage Summary:
+- Ya se pueden poner VARIOS profesionales en una casilla desde TODOS los flujos: Programar turno pregunta "¿Añadir X a la tarjeta existente?" y fusiona (antes daba "No se pudo guardar el turno."); el editor de tarjeta tiene los chips; cambiar turno/mover/copiar llevan el CSV completo y fusionan sin perder nadie; los backups ya no pierden el multi-pro al restaurar. La tarjeta mantiene su tamaño en el mensual y muestra "Nombre1 + Nombre2 + ...". El turno de JC del 10/1/2028 que fallaba ya está creado (JM + JC).
