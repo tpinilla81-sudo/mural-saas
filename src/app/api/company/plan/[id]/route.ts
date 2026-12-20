@@ -2,18 +2,38 @@ import { NextResponse } from "next/server";
 import { requireCompanyAdmin, getSessionUser } from "@/lib/api-auth";
 import { db } from "@/lib/db";
 
+// Task 90: una tarjeta = UN profesional. NUNCA se fusionan tarjetas:
+// dos profesionales en la misma casilla son dos tarjetas independientes.
+// La unique (sedeId,date,turn,professionalAlias) solo impide duplicar el MISMO pro,
+// y en ese caso se devuelve 409 con mensaje claro.
+
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { error, status, user } = await requireCompanyAdmin();
   if (error) return NextResponse.json({ error }, { status });
   const { id } = await params;
   const body = await req.json();
 
-  // Update professionalAlias + professionalAliases (multi-pro, ej. "JM,AS")
-  if (body.professionalAlias !== undefined || body.professionalAliases !== undefined) {
-    const data: any = {};
-    if (body.professionalAlias !== undefined) data.professionalAlias = body.professionalAlias;
-    if (body.professionalAliases !== undefined) data.professionalAliases = body.professionalAliases;
-    const plan = await db.plan.update({ where: { id }, data });
+  // Update professionalAlias (cambiar el profesional de ESTA tarjeta)
+  if (body.professionalAlias !== undefined) {
+    const alias = String(body.professionalAlias || "").trim();
+    if (!alias) return NextResponse.json({ error: "Falta el profesional" }, { status: 400 });
+    const existing = await db.plan.findUnique({ where: { id } });
+    if (!existing || existing.companyId !== user!.companyId) {
+      return NextResponse.json({ error: "No encontrado" }, { status: 404 });
+    }
+    try {
+      const plan = await db.plan.update({ where: { id }, data: { professionalAlias: alias, professionalAliases: "" } });
+      return NextResponse.json(plan);
+    } catch (e: any) {
+      if (e.code === "P2002") {
+        return NextResponse.json({ error: `${alias} ya tiene tarjeta en esa casilla (${existing.date}, ${existing.turn}). Elige otro profesional o bórrala primero.`, duplicate: alias, conflict: true }, { status: 409 });
+      }
+      throw e;
+    }
+  }
+  // Campo legacy (Task 88) — se ignora, cada tarjeta es de un solo pro
+  if (body.professionalAliases !== undefined) {
+    const plan = await db.plan.update({ where: { id }, data: { professionalAliases: "" } });
     return NextResponse.json(plan);
   }
 
@@ -33,30 +53,12 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       return NextResponse.json(plan);
     } catch (e: any) {
       if (e.code === "P2002") {
-        // Ya existe otra tarjeta con esa sede+fecha+turno (unique) → FUSIONAR (multi-pro):
-        // los profesionales de esta tarjeta pasan al CSV de la existente y esta se borra.
-        // Nada se pierde (ni profesionales ni notas).
-        const other = await db.plan.findUnique({
-          where: { sedeId_date_turn: { sedeId: existing.sedeId, date: existing.date, turn } },
-        });
-        if (other && other.id !== id) {
-          const curAliases = (existing.professionalAliases || existing.professionalAlias || "")
-            .split(",").map((s: string) => s.trim()).filter(Boolean);
-          const otherAliases = (other.professionalAliases || other.professionalAlias || "")
-            .split(",").map((s: string) => s.trim()).filter(Boolean);
-          const merged = [...otherAliases, ...curAliases.filter((a: string) => !otherAliases.includes(a))];
-          // Notas: concatenar si vienen de ambos lados
-          const a = (other.notes || "").trim();
-          const b = (existing.notes || "").trim();
-          const notes = a && b && !a.includes(b) ? `${a} · ${b}` : (a || b);
-          const updated = await db.plan.update({
-            where: { id: other.id },
-            data: { professionalAlias: merged[0] || other.professionalAlias, professionalAliases: merged.join(","), notes },
-          });
-          await db.plan.delete({ where: { id } });
-          return NextResponse.json({ ...updated, result: "merged", mergedFrom: id });
-        }
-        return NextResponse.json({ error: "conflict" }, { status: 409 });
+        // El MISMO profesional ya tiene tarjeta con ese turno en esta sede y día
+        const label = turn === "MANANA" ? "Mañana" : turn === "Tarde" ? "Tarde" : "Mañana y Tarde";
+        return NextResponse.json({
+          error: `${existing.professionalAlias} ya tiene tarjeta de ${label} en esta sede y día. No se duplica.`,
+          conflict: true,
+        }, { status: 409 });
       }
       throw e;
     }
@@ -75,6 +77,8 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
   }
 
   // Move card to another day (drag & drop o botón MOVER). Al cambiar de día se resetea el orden manual.
+  // Si en el destino el MISMO pro ya tiene tarjeta en ese turno → 409.
+  // Si hay tarjetas de OTROS pros en esa casilla → se mueve igual: quedan varias tarjetas (Task 90).
   if (body.date !== undefined) {
     const date = String(body.date);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
@@ -90,7 +94,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     } catch (e: any) {
       if (e.code === "P2002") {
         return NextResponse.json({
-          error: "Ya existe una tarjeta en esa sede/fecha/turno de destino. No se puede mover encima.",
+          error: `${existing.professionalAlias} ya tiene tarjeta en esa sede/fecha/turno de destino. No se puede mover encima.`,
           conflict: true,
         }, { status: 409 });
       }

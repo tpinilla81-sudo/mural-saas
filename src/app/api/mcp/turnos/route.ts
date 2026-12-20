@@ -25,21 +25,22 @@ export async function GET(req: Request) {
     orderBy: { date: "asc" },
     include: { sede: { select: { name: true } } },
   });
-  // Limpiar y formatear
+  // Task 90: cada tarjeta es de UN profesional (una casilla puede tener varias tarjetas)
   return NextResponse.json(planes.map(p => ({
     id: p.id,
     fecha: p.date,
     turno: p.turn === "MANANA" ? "Mañana" : p.turn === "TARDE" ? "Tarde" : "Mañana y Tarde",
     sede: p.sede?.name || "",
     profesional: p.professionalAlias,
-    // Multi-pro: lista completa de profesionales de la casilla (ej. "JM,AS")
-    profesionales: (p.professionalAliases || p.professionalAlias || "").split(",").map((s: string) => s.trim()).filter(Boolean),
+    profesionales: [p.professionalAlias],
     nota: p.notes || "",
   })));
 }
 
 // POST /api/mcp/turnos — crea un turno.
-// Body: { fecha: "YYYY-MM-DD", sede: "VIT" (nombre), profesional: "AS" (alias), turno: "MANANA"|"TARDE"|"AMBOS", nota?: "" }
+// Body: { fecha: "YYYY-MM-DD", sede: "VIT" (nombre), profesional: "AS" (alias), turno: "MANANA"|"TARDE"|"AMBOS", tarea?: "", nota?: "" }
+// Task 90: una tarjeta por profesional. Si la casilla ya tiene tarjetas de OTROS pros, se
+// crea OTRA tarjeta. Si el MISMO pro ya está → se informa (msg "ya tenía tarjeta") sin duplicar.
 export async function POST(req: Request) {
   const { error, status, companyId } = await requireApiKey("write");
   if (error) return NextResponse.json({ error }, { status });
@@ -77,32 +78,25 @@ export async function POST(req: Request) {
     // Verificar que el profesional existe
     const pro = await db.professional.findFirst({ where: { companyId, alias: proAlias } });
     if (!pro) return NextResponse.json({ error: `Profesional "${proAlias}" no encontrado` }, { status: 404 });
-    // Multi-pro (Task 89): si la casilla ya tiene tarjeta, AÑADIR el profesional al CSV
-    // (no sobrescribir). AMBOS = asegura el pro en Mañana y en Tarde.
+    // AMBOS = asegura el pro en Mañana y en Tarde (dos tarjetas)
     const turns = turno === "AMBOS" ? ["MANANA", "TARDE"] : [turno];
-    const out: any[] = [];
+    const ids: string[] = [];
+    const yaEstaban: string[] = [];
     try {
       for (const t of turns) {
-        const existing = await db.plan.findUnique({
-          where: { sedeId_date_turn: { sedeId: sedeIdElegida, date: fecha, turn: t } },
+        const existing = await db.plan.findFirst({
+          where: { sedeId: sedeIdElegida, date: fecha, turn: t, professionalAlias: proAlias },
         });
-        let plan;
-        if (existing) {
-          const current = (existing.professionalAliases || existing.professionalAlias || "")
-            .split(",").map((s: string) => s.trim()).filter(Boolean);
-          const merged = [...current, ...(!current.includes(proAlias) ? [proAlias] : [])];
-          plan = await db.plan.update({
-            where: { id: existing.id },
-            data: { professionalAlias: merged[0] || proAlias, professionalAliases: merged.join(",") },
-          });
-        } else {
-          plan = await db.plan.create({
-            data: { companyId, sedeId: sedeIdElegida, date: fecha, turn: t, professionalAlias: proAlias, professionalAliases: proAlias, notes: nota },
-          });
-        }
-        out.push(plan);
+        if (existing) { yaEstaban.push(t); ids.push(existing.id); continue; }
+        const plan = await db.plan.create({
+          data: { companyId, sedeId: sedeIdElegida, date: fecha, turn: t, professionalAlias: proAlias, professionalAliases: "", notes: nota },
+        });
+        ids.push(plan.id);
       }
-      return NextResponse.json({ ok: true, ids: out.map(p => p.id), msg: `Turnos guardados: ${fecha} ${turno} ${sedeName} ${proAlias}` });
+      const msg = yaEstaban.length
+        ? `Turnos guardados: ${fecha} ${turno} ${sedeName} ${proAlias} (en ${yaEstaban.join(" y ")} ya tenía tarjeta)`
+        : `Turnos guardados: ${fecha} ${turno} ${sedeName} ${proAlias}`;
+      return NextResponse.json({ ok: true, ids, msg });
     } catch (e: any) {
       return NextResponse.json({ error: "No se pudo crear el turno: " + (e?.message || String(e)) }, { status: 500 });
     }

@@ -91,6 +91,8 @@ export async function POST(req: Request) {
     }
 
     // Restaurar planes — casar sede por name+task; fallback a name solo para backups antiguos
+    // Task 90: una tarjeta por profesional. Backups legacy (Task 88) traen UNA fila con CSV
+    // "JM,AS" → se separa en UNA fila por profesional (las notas se quedan en la primera).
     const sedeKey2 = (name: string, task: string) => `${name} | ${task}`;
     let plansOk = 0, plansSkip = 0;
     for (const p of payload.plans || []) {
@@ -102,25 +104,28 @@ export async function POST(req: Request) {
         }
       }
       if (!sedeId) { plansSkip++; continue; }
-      try {
-        await db.plan.upsert({
-          where: { sedeId_date_turn: { sedeId, date: p.date, turn: p.turn } },
-          create: {
-            companyId, sedeId, date: p.date, turn: p.turn,
-            professionalAlias: p.professionalAlias,
-            professionalAliases: p.professionalAliases || "", // CSV multi-pro
-            notes: p.notes || "",
+      const csvPros = String(p.professionalAliases || "").split(",").map(s => s.trim()).filter(Boolean);
+      const pros = [p.professionalAlias, ...csvPros.filter(a => a !== p.professionalAlias)].filter(Boolean);
+      for (let i = 0; i < pros.length; i++) {
+        const alias = pros[i];
+        try {
+          const existing = await db.plan.findFirst({
+            where: { sedeId, date: p.date, turn: p.turn, professionalAlias: alias },
+          });
+          const data = {
+            notes: i === 0 ? (p.notes || "") : "",
             order: p.order ?? -1,
-          },
-          update: {
-            professionalAlias: p.professionalAlias,
-            professionalAliases: p.professionalAliases || "",
-            notes: p.notes || "",
-            order: p.order ?? -1,
-          },
-        });
-        plansOk++;
-      } catch { plansSkip++; }
+          };
+          if (existing) {
+            await db.plan.update({ where: { id: existing.id }, data });
+          } else {
+            await db.plan.create({
+              data: { companyId, sedeId, date: p.date, turn: p.turn, professionalAlias: alias, professionalAliases: "", ...data },
+            });
+          }
+          plansOk++;
+        } catch { plansSkip++; }
+      }
     }
 
     // Restaurar avisos

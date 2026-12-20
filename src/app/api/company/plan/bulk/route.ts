@@ -9,7 +9,9 @@ export async function POST(req: Request) {
   const companyId = user!.companyId!;
   const body = await req.json(); // { assignments: [{ sedeId, date, turn, professionalAlias, professionalAliases? }], removals: [id] }
 
-  const results = { created: 0, updated: 0, removed: 0, merged: 0 };
+  // Task 90: una tarjeta por profesional. Cada alias crea SU tarjeta; si el MISMO pro ya
+  // tiene tarjeta en esa casilla se salta (skipped). Nada se fusiona ni se sobrescribe.
+  const results = { created: 0, skipped: 0, removed: 0 };
 
   // Remove assignments
   if (body.removals?.length) {
@@ -19,37 +21,25 @@ export async function POST(req: Request) {
     }
   }
 
-  // Create/update assignments
+  // Create assignments
   if (body.assignments?.length) {
     for (const a of body.assignments) {
       try {
-        // Multi-pro (Task 89): una casilla puede llevar varios profesionales en el CSV.
-        // Si ya hay tarjeta en esa casilla → AÑADIR los pros que falten (no sobrescribir).
-        const newAliases: string[] = (a.professionalAliases && String(a.professionalAliases).trim()
+        const aliases: string[] = (a.professionalAliases && String(a.professionalAliases).trim()
           ? String(a.professionalAliases).split(",")
           : [a.professionalAlias]
         ).map((s: string) => s.trim()).filter(Boolean);
-        const mainAlias = newAliases[0] || a.professionalAlias;
-        const existing = await db.plan.findUnique({
-          where: { sedeId_date_turn: { sedeId: a.sedeId, date: a.date, turn: a.turn } },
-        });
-        if (existing) {
-          const current = (existing.professionalAliases || existing.professionalAlias || "")
-            .split(",").map((s: string) => s.trim()).filter(Boolean);
-          const added = newAliases.filter((x: string) => !current.includes(x));
-          const merged = [...current, ...added];
-          await db.plan.update({
-            where: { id: existing.id },
-            data: { professionalAlias: merged[0] || mainAlias, professionalAliases: merged.join(",") },
+        for (const alias of aliases) {
+          const existing = await db.plan.findFirst({
+            where: { sedeId: a.sedeId, date: a.date, turn: a.turn, professionalAlias: alias },
           });
-          if (added.length) results.merged++; else results.updated++;
-        } else {
+          if (existing) { results.skipped++; continue; }
           await db.plan.create({
-            data: { companyId, sedeId: a.sedeId, date: a.date, turn: a.turn, professionalAlias: mainAlias, professionalAliases: newAliases.join(",") },
+            data: { companyId, sedeId: a.sedeId, date: a.date, turn: a.turn, professionalAlias: alias, professionalAliases: "" },
           });
           results.created++;
         }
-      } catch (e: any) {
+      } catch {
         // Otro error — lo ignoramos para no romper el bulk
       }
     }

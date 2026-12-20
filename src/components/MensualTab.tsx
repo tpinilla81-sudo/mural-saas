@@ -17,8 +17,7 @@ interface PlanEntry {
   sedeId: string;
   date: string;
   turn: string;
-  professionalAlias: string;
-  professionalAliases?: string; // CSV con todos los pros (ej. "JM,AS") — opcional para compatibilidad
+  professionalAlias: string; // Task 90: cada tarjeta es de UN profesional
   notes?: string;
   order?: number; // orden manual dentro del día; -1/undefined = auto (M→T→ambas)
 }
@@ -63,12 +62,10 @@ export default function MensualTab() {
   const [loaded, setLoaded] = useState(false);
 
   // Note editor modal: open when a card is clicked
-  const [noteModal, setNoteModal] = useState<{ planId: string; sedeId: string; sedeName: string; sedeTask: string; proName: string; professionalAlias: string; professionalAliases: string; date: string; turn: string } | null>(null);
+  const [noteModal, setNoteModal] = useState<{ planId: string; sedeId: string; sedeName: string; sedeTask: string; proName: string; professionalAlias: string; date: string; turn: string } | null>(null);
   // Estado editable de sede/profesional del modal (cambia al abrir el modal)
   const [editSedeId, setEditSedeId] = useState("");
   const [editProAlias, setEditProAlias] = useState("");
-  // Multi-profesional: Set de aliases seleccionados (el primero = professionalAlias principal)
-  const [editProsSet, setEditProsSet] = useState<Set<string>>(new Set());
   const [noteText, setNoteText] = useState("");
   const [noteSaving, setNoteSaving] = useState(false);
 
@@ -99,12 +96,8 @@ export default function MensualTab() {
     setSelection(n);
   };
   const selClear = () => setSelection(new Set());
-  // Multi-profesional (Task 89): aliases de una tarjeta. La tarjeta es UNA por casilla
-  // (sede/fecha/turno) y lleva TODOS los pros en el CSV professionalAliases ("JM,AS").
-  // El 1º del CSV es el principal (professionalAlias).
-  const planAliases = (p: any): string[] =>
-    String(p?.professionalAliases || p?.professionalAlias || "").split(",").map((s: string) => s.trim()).filter(Boolean);
-  const planAliasesKey = (p: any): string => planAliases(p).slice().sort().join(",");
+  // Task 90: una tarjeta = UN profesional. Varios pros en la misma casilla = varias
+  // tarjetas apiladas (la casilla crece). Cada tarjeta se edita/borra/mueve por separado.
   // Pegar el portapapeles en el día tocado (manteniendo lun→lun, mar→mar con la fila visual origen)
   const pasteTo = async (targetDate: string) => {
     const cb = clipboard;
@@ -446,23 +439,17 @@ export default function MensualTab() {
       sedeTask: sede.task,
       proName,
       professionalAlias: plan.professionalAlias,
-      professionalAliases: (plan as any).professionalAliases || "",
       date: plan.date,
       turn: plan.turn,
     });
     // Inicializar los desplegables con los valores actuales
     setEditSedeId(sede.id);
     setEditProAlias(plan.professionalAlias);
-    // Multi-pro: si la tarjeta ya tiene varios, cargarlos; si no, solo el principal
-    const aliasesCSV = (plan as any).professionalAliases || "";
-    const initialSet: Set<string> = aliasesCSV
-      ? new Set<string>(aliasesCSV.split(",").map((s: string) => s.trim()).filter(Boolean))
-      : new Set<string>([plan.professionalAlias]);
-    setEditProsSet(initialSet);
     loadAvisoState(plan.notes || "");
     setNoteText(stripAvisoToken(plan.notes || ""));
     setPlanMoveDate(plan.date);
     setPlanCopyDate("");
+    setAddCellPro("");
   };
 
   const closeNoteEditor = () => {
@@ -470,71 +457,104 @@ export default function MensualTab() {
     setNoteText("");
   };
 
-  // Guardar cambios de sede y profesional(es) de la tarjeta (desplegables + chips multi).
-  // Multi-pro (Task 89): si al cambiar de sede la casilla destino ya tiene tarjeta de otros
-  // pros, la API AÑADE estos profesionales a esa tarjeta (merge) — nada se pierde.
+  // Guardar cambios de sede y/o profesional de ESTA tarjeta (desplegables).
+  // Task 90: una tarjeta = un profesional. Si en la casilla destino ya hay tarjeta del
+  // MISMO pro, no se cambia nada (aviso). Los pros distintos conviven como tarjetas separadas.
   const saveSedePro = async () => {
     if (!noteModal) return;
     const sedeCambiada = editSedeId !== noteModal.sedeId;
-    // CSV de los aliases seleccionados en el orden en que se marcaron (el 1º = principal)
-    const aliasesArr = Array.from(editProsSet).filter(Boolean);
-    const aliasesCSV = aliasesArr.join(",");
-    const proCambiado = aliasesCSV !== (noteModal.professionalAliases || noteModal.professionalAlias);
-    if (!sedeCambiada && !proCambiado) return; // nada que guardar
-    const mainAlias = aliasesArr[0] || noteModal.professionalAlias;
+    const proCambiado = editProAlias !== noteModal.professionalAlias;
+    if (!sedeCambiada && !proCambiado) return;
     setNoteSaving(true);
     try {
       if (sedeCambiada) {
         // Cambiar sede = borrar y crear en la nueva (no hay endpoint directo para cambiar sedeId).
-        // Las notas van en el POST: al crear se guardan; si la API fusiona con una tarjeta
-        // existente, las añade al final de las que ya tuviera (no se pierde ninguna).
+        // SEGURIDAD: comprobar ANTES de borrar que el pro no tiene ya tarjeta en la casilla
+        // destino (evita perder la tarjeta original si la API rechazara el POST).
+        const targetBusy = plansRef.current.some(p => p.sedeId === editSedeId && p.date === noteModal.date && p.turn === noteModal.turn && p.professionalAlias === editProAlias && p.id !== noteModal.planId);
+        if (targetBusy) {
+          const sede = sedes.find(s => s.id === editSedeId);
+          alert(`${editProAlias} ya tiene tarjeta en ${sede?.name || ""} / ${sede?.task || ""} ese día (${noteModal.turn === "MANANA" ? "Mañana" : noteModal.turn === "TARDE" ? "Tarde" : "Mañana y Tarde"}). No se movió la tarjeta.`);
+          return;
+        }
         const finalNote = buildAvisoNote(noteText, avisoOn, clampAvisoDays(avisoDays), selectedNames(), avisoRawTokenRef.current);
         const del = await fetch(`/api/company/plan/${noteModal.planId}`, { method: "DELETE" });
         if (!del.ok) { alert("No se pudo borrar el turno original."); return; }
         const r = await fetch("/api/company/plan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sedeId: editSedeId, date: noteModal.date, turn: noteModal.turn, professionalAlias: mainAlias, professionalAliases: aliasesCSV, notes: finalNote || "" }),
+          body: JSON.stringify({ sedeId: editSedeId, date: noteModal.date, turn: noteModal.turn, professionalAlias: editProAlias, notes: finalNote || "" }),
         });
-        const body = await r.json();
+        const body = await r.json().catch(() => ({} as any));
         if (!r.ok) {
-          alert("No se pudo crear el turno en la nueva sede: " + (body.error || ""));
+          // Reintento de seguridad: recrear la tarjeta original para no perder el turno
+          try {
+            await fetch("/api/company/plan", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ sedeId: noteModal.sedeId, date: noteModal.date, turn: noteModal.turn, professionalAlias: noteModal.professionalAlias, notes: finalNote || "" }),
+            });
+          } catch {}
+          alert("No se pudo crear el turno en la nueva sede: " + (body.error || "") + " (la tarjeta original se ha restaurado)");
+          await load();
           return;
         }
         const sede = sedes.find(s => s.id === editSedeId);
-        setNoteModal({
-          ...noteModal,
+        setNoteModal(m => m ? {
+          ...m,
           planId: body.id,
           sedeId: editSedeId,
           sedeName: sede?.name || "",
           sedeTask: sede?.task || "",
-          professionalAlias: body.professionalAlias || mainAlias,
-          professionalAliases: body.professionalAliases || aliasesCSV,
-          proName: planAliases(body).join(" + ") || aliasesArr.join(" + "),
-        });
-        if (body.result === "merged") {
-          const prev = (body.existingPros || []).join(" + ");
-          alert(`⚠️ Ya había tarjeta en ${sede?.name || ''} / ${sede?.task || ''} de ${prev}: los profesionales se han AÑADIDO a esa tarjeta (ahora: ${planAliases(body).join(" + ")}).`);
-        } else {
-          alert(`✅ Cambiado a ${sede?.name || ''} / ${sede?.task || ''} · ${aliasesArr.join(" + ")}`);
-        }
+          professionalAlias: body.professionalAlias || editProAlias,
+          proName: editProAlias,
+        } : m);
+        const otros = (body.cellPros || []).length ? ` (la casilla ya tenía a ${((body.cellPros || []) as string[]).join(", ")})` : "";
+        alert(`✅ Cambiado a ${sede?.name || ""} / ${sede?.task || ""} · ${editProAlias}${otros}`);
       } else if (proCambiado) {
-        // Solo cambiar profesional(es) — PUT con professionalAlias + professionalAliases
+        // Solo cambiar el profesional de esta tarjeta — PUT
         const r = await fetch(`/api/company/plan/${noteModal.planId}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ professionalAlias: mainAlias, professionalAliases: aliasesCSV }),
+          body: JSON.stringify({ professionalAlias: editProAlias }),
         });
         if (!r.ok) {
-          const body = await r.json();
-          alert("No se pudo cambiar el profesional: " + (body.error || ""));
+          const body = await r.json().catch(() => ({} as any));
+          alert(body.error || "No se pudo cambiar el profesional.");
           return;
         }
-        setNoteModal({ ...noteModal, professionalAlias: mainAlias, professionalAliases: aliasesCSV, proName: aliasesArr.join(" + ") });
-        alert(`✅ Profesional(es): ${aliasesArr.join(" + ")}`);
+        setNoteModal(m => m ? { ...m, professionalAlias: editProAlias, proName: editProAlias } : m);
+        alert(`✅ Profesional: ${editProAlias}`);
       }
     } catch (e: any) {
       alert("Error: " + (e?.message || String(e)));
+    } finally {
+      setNoteSaving(false);
+    }
+  };
+
+  // ── Añadir OTRA tarjeta en esta misma casilla (multi-profesional, Task 90) ──
+  // Crea una tarjeta nueva e independiente del pro elegido en la misma sede/fecha/turno.
+  const [addCellPro, setAddCellPro] = useState("");
+  const addCardToCell = async () => {
+    if (!noteModal || !addCellPro) return;
+    setNoteSaving(true);
+    try {
+      const r = await fetch("/api/company/plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sedeId: noteModal.sedeId, date: noteModal.date, turn: noteModal.turn, professionalAlias: addCellPro }),
+      });
+      const body = await r.json().catch(() => ({} as any));
+      if (!r.ok) {
+        alert(body.error || "No se pudo añadir la tarjeta.");
+        return;
+      }
+      alert(`✅ Tarjeta de ${addCellPro} creada en la misma casilla (ahora hay ${((body.cellPros || []) as string[]).length + ((body.createdPros || []) as string[]).length} tarjetas en ese turno).`);
+      setAddCellPro("");
+      await load();
+    } catch {
+      alert("Error de red al añadir la tarjeta.");
     } finally {
       setNoteSaving(false);
     }
@@ -693,38 +713,26 @@ export default function MensualTab() {
       if (!confirm(`${pro.alias} no está adjudicado a ${sede.name}. ¿Continuar?`)) return;
     }
     const avisoNote = avisoOn ? buildAvisoNote("", true, clampAvisoDays(avisoDays), selectedNames()) : "";
-    // Tarjeta actual de una casilla (usa plansRef: estado más reciente tras cada POST)
-    const cardFor = (turn: string) => plansRef.current.find(p => p.sedeId === addSede && p.date === addModal.date && p.turn === turn);
-    // POST de un turno: si la casilla ya tiene tarjeta de OTROS pros, pregunta y AÑADE el pro
-    // a esa tarjeta (multi-pro). Si ya está, no toca nada.
-    const mk = async (turn: "MANANA" | "TARDE", withNote: boolean) => {
-      const existing = cardFor(turn);
-      if (existing && planAliases(existing).includes(addPro)) {
-        return { plan: existing as any, merged: true, added: [], untouched: true };
-      }
-      if (existing && !confirm(`La casilla de ${turn === "MANANA" ? "Mañana" : "Tarde"} ya tiene tarjeta de ${planAliases(existing).join(" + ")}. ¿Añadir ${addPro} a esa tarjeta?`)) {
-        return null;
-      }
+    // POST de un turno (Task 90): crea SIEMPRE una tarjeta nueva para este pro. Si en la
+    // casilla ya hay tarjetas de OTROS pros, se crea otra más (la casilla crece, nada se
+    // fusiona). Si el MISMO pro ya tiene tarjeta ahí, la API responde 409 → se informa.
+    type MkOut = { ok: boolean; duplicate: boolean; cellPros: string[]; error: string };
+    const mk = async (turn: "MANANA" | "TARDE", withNote: boolean): Promise<MkOut> => {
       try {
         const r = await fetch("/api/company/plan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ sedeId: addSede, date: addModal.date, turn, professionalAlias: addPro, notes: withNote ? avisoNote : "" }),
         });
-        if (!r.ok) {
-          const b = await r.json().catch(() => ({} as any));
-          if (b.error) alert(b.error);
-          return null;
-        }
-        const j = await r.json();
-        return { plan: j, merged: j.result === "merged", added: j.added || [], untouched: false };
-      } catch { return null; }
+        const j = await r.json().catch(() => ({} as any));
+        if (!r.ok) return { ok: false, duplicate: r.status === 409, cellPros: j.cellPros || [], error: j.error || "No se pudo guardar el turno." };
+        return { ok: true, duplicate: false, cellPros: j.cellPros || [], error: "" };
+      } catch { return { ok: false, duplicate: false, cellPros: [], error: "Error de red al guardar el turno." }; }
     };
-    const describe = (label: string, out: { plan: any; merged: boolean; added: string[]; untouched: boolean } | null) => {
-      if (!out) return `${label}: no se tocó`;
-      if (out.untouched) return `${label}: ${addPro} ya estaba en la tarjeta`;
-      if (out.merged) return out.added.length ? `${label}: ${addPro} AÑADIDO a la tarjeta existente (${planAliases(out.plan).join(" + ")})` : `${label}: ya estaba en la tarjeta`;
-      return `${label}: tarjeta creada`;
+    const describe = (label: string, out: MkOut) => {
+      if (!out.ok) return `${label}: ${out.error}`;
+      const otros = out.cellPros.filter(a => a !== addPro);
+      return `${label}: ✅ tarjeta de ${addPro} creada${otros.length ? ` (la casilla ya tenía a ${otros.join(", ")})` : ""}`;
     };
     setAddSaving(true);
     try {
@@ -732,28 +740,18 @@ export default function MensualTab() {
       if (addTurn === "AMBOS") {
         const man = await mk("MANANA", true);
         const tar = await mk("TARDE", !man);
-        if (!man && !tar) {
-          alert("No se guardó nada: las dos casillas (Mañana y Tarde) quedaron como estaban.");
+        if (!man.ok && !tar.ok) {
+          alert(`No se guardó nada:\n${describe("Mañana", man)}\n${describe("Tarde", tar)}`);
           return;
         }
-        const msgs: string[] = [];
-        if (man) msgs.push(describe("Mañana", man));
-        if (tar) msgs.push(describe("Tarde", tar));
-        if (!man || !tar) msgs.push("(una de las dos casillas no se tocó)");
-        alert(msgs.join("\n"));
+        alert(`${describe("Mañana", man)}\n${describe("Tarde", tar)}`);
         setAddModal(null);
         await load();
         return;
       }
       const out = await mk(addTurn as "MANANA" | "TARDE", true);
-      if (!out) return; // cancelado o error (el error ya se avisó dentro)
-      if (out.merged && !out.untouched && out.added.length) {
-        alert(`✅ ${addPro} añadido a la tarjeta existente (${planAliases(out.plan).join(" + ")})`);
-      } else if (out.untouched) {
-        alert(`${addPro} ya está en esa tarjeta (${planAliases(out.plan).join(" + ")}).`);
-      }
-      setAddModal(null);
-      await load();
+      alert(describe(addTurn === "MANANA" ? "Mañana" : "Tarde", out));
+      if (out.ok) { setAddModal(null); await load(); }
     } catch {
       alert("Error de red al guardar el turno.");
     } finally {
@@ -825,21 +823,13 @@ export default function MensualTab() {
     if (sede && pro && !isProAssignedToSede(pro.assignedSedes, sede.name)) {
       if (!confirm(`${pro.alias} no está adjudicado a ${sede.name}. ¿Continuar?`)) return false;
     }
-    // Conflicto: en la sede destino ya hay una tarjeta con el MISMO turno ese día
-    // Multi-pro (Task 89): se compara el CONJUNTO completo de profesionales (CSV).
-    const clash = plans.find(p => p.sedeId === src.sedeId && p.date === targetDate && p.turn === src.turn && p.id !== src.id);
+    // Conflicto: SOLO si el MISMO profesional ya tiene tarjeta en la sede/fecha/turno destino
+    // (Task 90). Si hay tarjetas de OTROS pros, se mueve igual: quedan varias tarjetas apiladas.
+    const clash = plans.find(p => p.sedeId === src.sedeId && p.date === targetDate && p.turn === src.turn && p.professionalAlias === src.professionalAlias && p.id !== src.id);
     const turnLabel = src.turn === "MANANA" ? "Mañana" : src.turn === "TARDE" ? "Tarde" : "Mañana y Tarde";
     if (clash) {
-      if (planAliasesKey(clash) === planAliasesKey(src)) {
-        alert(`${planAliases(src).join(" + ")} ya tienen esa tarjeta (${turnLabel}) el ${formatDateLabel(targetDate)}.`);
-        return false;
-      }
-      if (!confirm(`El ${formatDateLabel(targetDate)} ya hay una tarjeta de ${planAliases(clash).join(" + ")} (${turnLabel}). ¿Reemplazarla?`)) return false;
-      try {
-        const del = await fetch(`/api/company/plan/${clash.id}`, { method: "DELETE" });
-        if (!del.ok) { alert("No se pudo reemplazar la tarjeta existente."); return false; }
-        setPlans(prev => prev.filter(p => p.id !== clash.id));
-      } catch { alert("Error de red al reemplazar la tarjeta existente."); return false; }
+      alert(`${src.professionalAlias} ya tiene esa tarjeta (${turnLabel}) el ${formatDateLabel(targetDate)}.`);
+      return false;
     }
     // optimista
     const prevDate = src.date;
@@ -882,8 +872,7 @@ export default function MensualTab() {
 
   // ── "Ambos" en el editor: asegura la OTRA tarjeta (la de Mañana o la de Tarde) ──
   // Cada tarjeta es de UN turno: Mañana y Tarde = dos tarjetas del mismo día.
-  // Multi-pro: si en el otro turno ya hay tarjeta (de otro pro), los profesionales
-  // de esta tarjeta se AÑADEN a esa (merge) — la API lo hace y lo indica con result:"merged".
+  // Task 90: crea una tarjeta NUEVA del mismo pro; si ya la tiene en el otro turno → 409.
   const addSiblingTurnFromModal = async () => {
     if (!noteModal) return;
     const plan = plans.find(p => p.id === noteModal.planId);
@@ -895,23 +884,21 @@ export default function MensualTab() {
       const res = await fetch("/api/company/plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sedeId: plan.sedeId, date: plan.date, turn: targetTurn, professionalAlias: plan.professionalAlias, professionalAliases: (plan as any).professionalAliases || "" }),
+        body: JSON.stringify({ sedeId: plan.sedeId, date: plan.date, turn: targetTurn, professionalAlias: plan.professionalAlias }),
       });
       if (res.ok) {
-        const j = await res.json().catch(() => null);
-        if (j?.result === "merged") {
-          alert(`Ya había tarjeta de ${targetLabel} en esta sede y día: los profesionales se han añadido a esa tarjeta (ahora: ${planAliases(j).join(" + ")}).`);
-        }
+        alert(`✅ Tarjeta de ${plan.professionalAlias} de ${targetLabel} creada.`);
         await load();
         return;
       }
       const b = await res.json().catch(() => ({} as any));
-      alert(b.error || "No se pudo crear la tarjeta.");
+      alert(b.error || `No se pudo crear la tarjeta de ${targetLabel}.`);
     } catch { alert("Error de red al crear la tarjeta."); }
   };
 
   // ── Cambiar el turno desde el editor de la tarjeta (botones Mañana / Tarde / Ambos) ──
-  // Se aplica AL INSTANTE (no hace falta Guardar); mismo control de conflicto 409 que los chips.
+  // Se aplica AL INSTANTE (no hace falta Guardar). Si el MISMO pro ya tiene tarjeta con
+  // ese turno en la sede/día → 409: se revierte y se avisa (Task 90, sin fusión).
   const setPlanTurnFromModal = async (newTurn: "MANANA" | "TARDE" | "AMBOS") => {
     if (!noteModal) return;
     const plan = plans.find(p => p.id === noteModal.planId);
@@ -925,23 +912,11 @@ export default function MensualTab() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ turn: newTurn }),
       });
-      if (res.ok) {
-        const j = await res.json().catch(() => null);
-        if (j?.result === "merged") {
-          // La API fusionó esta tarjeta con la que ya había en ese turno:
-          // esta tarjeta YA NO EXISTE (los pros pasaron a la otra, con sus notas).
-          setNoteModal(m => m ? { ...m, planId: j.id, professionalAlias: j.professionalAlias, professionalAliases: j.professionalAliases || "", proName: planAliases(j).join(" + ") } : m);
-          alert(`⚠️ Ya había tarjeta con ese turno en esta sede y día: los profesionales se han unido en una sola tarjeta (${planAliases(j).join(" + ")}).`);
-          await load();
-          return;
-        }
-        return;
-      }
+      if (res.ok) return;
       setPlans(prev => prev.map(p => p.id === plan.id ? { ...p, turn: prevTurn } : p));
       setNoteModal(m => m ? { ...m, turn: prevTurn } : m);
       const b = await res.json().catch(() => ({} as any));
-      if (res.status === 409) alert(b.error || "Ya existe otra tarjeta con ese turno en esta sede y día. Borra o cambia esa primero.");
-      else alert(b.error || "No se pudo cambiar el turno.");
+      alert(b.error || (res.status === 409 ? "Ya hay una tarjeta de ese profesional con ese turno en esta sede y día." : "No se pudo cambiar el turno."));
     } catch {
       setPlans(prev => prev.map(p => p.id === plan.id ? { ...p, turn: prevTurn } : p));
       setNoteModal(m => m ? { ...m, turn: prevTurn } : m);
@@ -981,7 +956,7 @@ export default function MensualTab() {
     // 2) Tarjetas visibles de la fila (con filtros activos). Multi-pro: una tarjeta con
     //    varios profesionales se incluye si CUALQUIERA de sus pros pasa el filtro.
     for (const f of weekDates) {
-      plans.filter(p => p.date === f && selectedSedes.has(p.sedeId) && (selectedPros.has(p.professionalAlias) || planAliases(p).some(a => selectedPros.has(a))) && !seen.has(p.id))
+      plans.filter(p => p.date === f && selectedSedes.has(p.sedeId) && selectedPros.has(p.professionalAlias) && !seen.has(p.id))
         .forEach(p => { items.push({ kind: "plan", id: p.id, src: p }); seen.add(p.id); });
       avisos.filter(a => a.date === f && selectedSedes.has(a.sedeId) && (!a.professional?.alias || selectedPros.has(a.professional.alias)) && !seen.has(a.id))
         .forEach(a => { items.push({ kind: "aviso", id: a.id, src: a }); seen.add(a.id); });
@@ -1012,35 +987,27 @@ export default function MensualTab() {
     if (!silent && sede && pro && !isProAssignedToSede(pro.assignedSedes, sede.name)) {
       if (!confirm(`${pro.alias} no está adjudicado a ${sede.name}. ¿Continuar?`)) return false;
     }
-    // Conflicto: en la sede destino ya hay una tarjeta con el MISMO turno ese día.
-    // Multi-pro (Task 89): se compara el CONJUNTO completo de profesionales (CSV), no solo el principal.
+    // Conflicto: SOLO si el MISMO profesional ya tiene tarjeta en esa sede/fecha/turno destino.
+    // Task 90: si hay tarjetas de OTROS pros, se crea OTRA tarjeta (nada se reemplaza ni se borra).
     // Usamos plansRef.current (state más reciente) para ver las tarjetas creadas por llamadas
     // anteriores en el mismo bucle de pegado (pasteTo itera y cada copyPlanToDate hace load()).
-    const clash = plansRef.current.find(p => p.sedeId === src.sedeId && p.date === targetDate && p.turn === src.turn);
+    const clash = plansRef.current.find(p => p.sedeId === src.sedeId && p.date === targetDate && p.turn === src.turn && p.professionalAlias === src.professionalAlias);
     const turnLabel = src.turn === "MANANA" ? "Mañana" : src.turn === "TARDE" ? "Tarde" : "Mañana y Tarde";
     if (clash) {
-      if (planAliasesKey(clash) === planAliasesKey(src)) {
-        // Los mismos profesionales ya tienen ese turno ese día:
-        // - Modo interactivo (no silent): avisar y saltar (no duplicar).
-        // - Modo silent (pegar semana/varias): REEMPLAZAR (julio quiere que se pegue aunque
-        //   ya exista — el pegado tiene que ser "pegar lo que hay en el portapapeles").
-        if (!silent) {
-          alert(`${planAliases(src).join(" + ")} ya tiene esa tarjeta (${turnLabel}) el ${formatDateLabel(targetDate)}.`);
-          return false;
-        }
-        // silent: borrar la existente y crear la nueva (reemplazar)
-        try { await fetch(`/api/company/plan/${clash.id}`, { method: "DELETE" }); } catch {}
-      } else {
-        // Otros profesionales tienen ese turno: en modo interactivo preguntar; en silent reemplazar.
-        if (!silent && !confirm(`El ${formatDateLabel(targetDate)} ya hay una tarjeta de ${planAliases(clash).join(" + ")} (${turnLabel}). ¿Reemplazarla?`)) return false;
-        if (silent) { try { await fetch(`/api/company/plan/${clash.id}`, { method: "DELETE" }); } catch {} }
+      // El mismo profesional ya tiene ese turno ese día: no se duplica.
+      // - Modo interactivo (no silent): avisar.
+      // - Modo silent (pegar semana/varias): saltar sin avisar (se cuenta como saltada).
+      if (!silent) {
+        alert(`${src.professionalAlias} ya tiene esa tarjeta (${turnLabel}) el ${formatDateLabel(targetDate)}.`);
+        return false;
       }
+      return false;
     }
     try {
       const res = await fetch("/api/company/plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sedeId: src.sedeId, date: targetDate, turn: src.turn, professionalAlias: src.professionalAlias, professionalAliases: (src as any).professionalAliases || "" }),
+        body: JSON.stringify({ sedeId: src.sedeId, date: targetDate, turn: src.turn, professionalAlias: src.professionalAlias }),
       });
       if (!res.ok) { if (!silent) alert("No se pudo copiar la tarjeta."); return false; }
       const created = await res.json();
@@ -1187,23 +1154,15 @@ export default function MensualTab() {
       const sedeIdx = sedes.findIndex(x => x.id === sede.id);
       const dayPlans = plans.filter((p: PlanEntry) => p.sedeId === sede.id && p.date === f);
       dayPlans.forEach((p: PlanEntry) => {
-        // Multi-profesional: calcular los aliases ANTES del filtro (si la tarjeta tiene
-        // varios pros, se muestra si CUALQUIERA de ellos pasa el filtro)
-        const aliasesCSV0 = (p as any).professionalAliases || "";
-        const aliasesArr0 = aliasesCSV0 ? aliasesCSV0.split(",").map((s: string) => s.trim()).filter(Boolean) : [p.professionalAlias];
-        if (selectedPros.size > 0 && !aliasesArr0.some(a => selectedPros.has(a))) return;
+        // Task 90: cada tarjeta es de UN profesional. Varias tarjetas en la casilla = apiladas,
+        // la celda crece y cada tarjeta mantiene su tamaño.
+        if (selectedPros.size > 0 && !selectedPros.has(p.professionalAlias)) return;
         // Card filter by note presence
         const hasNoteCard = !!(p.notes && p.notes.trim());
         if (cardFilter === "nota" && !hasNoteCard) return;
         if (cardFilter === "sin" && hasNoteCard) return;
         const pro = professionals.find((x: any) => x.alias === p.professionalAlias);
-        // Multi-profesional: si la tarjeta tiene varios (CSV), mostrar "Nombre1 + Nombre2"
-        const aliasesCSV = aliasesCSV0;
-        const aliasesArr = aliasesArr0;
-        const nombre = aliasesArr.map(a => {
-          const x = professionals.find((y: any) => y.alias === a);
-          return x ? `${x.firstName} ${x.lastName}` : a;
-        }).join(" + ");
+        const nombre = pro ? `${pro.firstName} ${pro.lastName}` : p.professionalAlias;
         const hasM = p.turn === "MANANA" || p.turn === "AMBOS";
         const hasT = p.turn === "TARDE" || p.turn === "AMBOS";
         const turnWord = p.turn === "MANANA" ? "MAÑANA" : p.turn === "TARDE" ? "TARDE" : "MAÑANA Y TARDE";
@@ -1823,41 +1782,57 @@ export default function MensualTab() {
                 ))}
               </select>
             </div>
-            {/* PROFESIONALES — chips multi-seleccionables (varios pros en la misma casilla) */}
+            {/* PROFESIONAL de esta tarjeta — desplegable (una tarjeta = un profesional) */}
             <div>
-              <label className="block text-[11px] font-extrabold text-gray-700 uppercase mb-1.5">
-                PROFESIONALES — toca para añadir/quitar (varios permitidos)
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {professionals.map(p => {
-                  const selected = editProsSet.has(p.alias);
-                  return (
-                    <button
-                      key={p.id}
-                      onClick={() => {
-                        const n = new Set(editProsSet);
-                        if (n.has(p.alias)) {
-                          // No dejar quitar el último profesional
-                          if (n.size <= 1) return;
-                          n.delete(p.alias);
-                        } else {
-                          n.add(p.alias);
-                        }
-                        setEditProsSet(n);
-                      }}
-                      disabled={noteSaving}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition border-2 ${selected ? "bg-gray-900 text-white border-gray-900" : "bg-white text-gray-600 border-gray-300 hover:border-gray-900"}`}
-                      title={selected ? "Quitar de esta casilla" : "Añadir a esta casilla"}
-                    >{selected ? "✓ " : ""}{p.alias}</button>
-                  );
-                })}
-              </div>
-              <p className="text-[10px] text-gray-500 font-bold mt-1">
-                Seleccionados: {Array.from(editProsSet).join(" + ") || "ninguno"}
-              </p>
+              <label className="block text-[11px] font-extrabold text-gray-700 uppercase mb-1.5">PROFESIONAL DE ESTA TARJETA</label>
+              <select
+                value={editProAlias}
+                onChange={e => setEditProAlias(e.target.value)}
+                className="w-full px-3 py-2 bg-gray-50 border-2 border-gray-300 focus:border-amber-500 focus:bg-white rounded-lg text-sm text-gray-900 font-medium outline-none transition"
+              >
+                {professionals.map(p => (
+                  <option key={p.id} value={p.alias}>{p.alias} - {p.firstName} {p.lastName}</option>
+                ))}
+              </select>
             </div>
+            {/* Multi-profesional (Task 90): tarjetas hermanas de esta casilla + añadir OTRA tarjeta aquí */}
+            {(() => {
+              const cellCards = plans.filter(x => x.sedeId === noteModal.sedeId && x.date === noteModal.date && x.turn === noteModal.turn);
+              const cellProsSet = new Set(cellCards.map(x => x.professionalAlias));
+              const disponibles = professionals.filter((p: any) => !cellProsSet.has(p.alias));
+              const hermanas = cellCards.filter(x => x.id !== noteModal.planId);
+              if (hermanas.length === 0 && disponibles.length === 0) return null;
+              return (
+                <div>
+                  <label className="block text-[11px] font-extrabold text-gray-700 uppercase mb-1.5">
+                    ESTA CASILLA TIENE {cellCards.length} TARJETA{cellCards.length === 1 ? "" : "S"} — cada profesional es una tarjeta aparte
+                  </label>
+                  {hermanas.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mb-1.5">
+                      {hermanas.map(x => (
+                        <button key={x.id} onClick={() => { const sede = sedes.find(s => s.id === x.sedeId); if (sede) openNoteEditor(x, sede, x.professionalAlias); }} disabled={noteSaving}
+                          className="px-2 py-1 rounded-lg text-xs font-bold bg-slate-100 hover:bg-amber-100 border border-slate-300 text-slate-700 transition"
+                          title="Abrir el editor de esa tarjeta (cada tarjeta se edita por separado)">👤 {x.professionalAlias}</button>
+                      ))}
+                    </div>
+                  )}
+                  {disponibles.length > 0 && (
+                    <div className="flex gap-1.5">
+                      <select value={addCellPro} onChange={e => setAddCellPro(e.target.value)}
+                        className="flex-1 px-2 py-2 bg-gray-50 border-2 border-gray-300 focus:border-amber-500 rounded-lg text-sm text-gray-900">
+                        <option value="">— Añadir otro profesional a esta casilla —</option>
+                        {disponibles.map((p: any) => <option key={p.id} value={p.alias}>{p.alias} - {p.firstName} {p.lastName}</option>)}
+                      </select>
+                      <button onClick={addCardToCell} disabled={noteSaving || !addCellPro}
+                        className="px-3 py-2 bg-gray-900 hover:bg-black disabled:opacity-40 text-white rounded-lg font-black text-xs transition whitespace-nowrap"
+                        title="Crea una tarjeta NUEVA e independiente de ese profesional en esta misma casilla (la casilla crece; esta no cambia)">+ AÑADIR</button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             {/* Botón aplicar cambios de sede/pro */}
-            {(editSedeId !== noteModal.sedeId || Array.from(editProsSet).filter(Boolean).join(",") !== (noteModal.professionalAliases || noteModal.professionalAlias)) && (
+            {(editSedeId !== noteModal.sedeId || editProAlias !== noteModal.professionalAlias) && (
               <button
                 onClick={saveSedePro}
                 disabled={noteSaving}

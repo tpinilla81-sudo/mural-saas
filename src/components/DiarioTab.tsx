@@ -36,8 +36,7 @@ interface PlanEntry {
   sedeId: string;
   date: string;
   turn: string;
-  professionalAlias: string;
-  professionalAliases?: string; // CSV con todos los pros (ej. "JM,AS") — opcional para compatibilidad
+  professionalAlias: string; // Task 90: cada tarjeta es de UN profesional (una casilla puede tener varias)
 }
 
 interface AvisoEntry {
@@ -164,14 +163,25 @@ export default function DiarioTab() {
   // Antes cada celda hacía plans.find() y avisos.find() lineales → millones de comparaciones
   // por render. Ahora se construyen una sola vez (useMemo) y cada celda accede en O(1).
   const planByKey = useMemo(() => {
-    const m = new Map<string, PlanEntry>();
-    for (const p of plans) m.set(`${p.sedeId}|${p.date}|${p.turn}`, p);
+    // Task 90: una casilla puede tener VARIAS tarjetas (una por profesional) → listas
+    const m = new Map<string, PlanEntry[]>();
+    for (const p of plans) {
+      const k = `${p.sedeId}|${p.date}|${p.turn}`;
+      const arr = m.get(k);
+      if (arr) arr.push(p); else m.set(k, [p]);
+    }
     return m;
   }, [plans]);
   const planAmbosByKey = useMemo(() => {
     // Mapa aparte de planes AMBOS para fallback rápido (tarjeta AMBOS sale en M y T)
-    const m = new Map<string, PlanEntry>();
-    for (const p of plans) if (p.turn === "AMBOS") m.set(`${p.sedeId}|${p.date}`, p);
+    const m = new Map<string, PlanEntry[]>();
+    for (const p of plans) {
+      if (p.turn === "AMBOS") {
+        const k = `${p.sedeId}|${p.date}`;
+        const arr = m.get(k);
+        if (arr) arr.push(p); else m.set(k, [p]);
+      }
+    }
     return m;
   }, [plans]);
   const avisoByKey = useMemo(() => {
@@ -185,13 +195,14 @@ export default function DiarioTab() {
     return s;
   }, [holidays]);
   const isFestivo = useCallback((f: string, prov: string) => holidaySet.has(`${f}|${prov}`), [holidaySet]);
-  const getPlan = useCallback((sedeId: string, date: string, turn: string) => {
-    // Turno exacto primero; un plan AMBOS (mañana+tarde) sale en LAS DOS columnas
-    const exact = planByKey.get(`${sedeId}|${date}|${turn}`);
-    if (exact) return exact;
-    return turn === "MANANA" || turn === "TARDE"
-      ? planAmbosByKey.get(`${sedeId}|${date}`)
-      : undefined;
+  const getPlans = useCallback((sedeId: string, date: string, turn: string): PlanEntry[] => {
+    // Turno exacto primero; los planes AMBOS (mañana+tarde) salen en LAS DOS columnas.
+    // Task 90: puede haber VARIAS tarjetas (una por profesional) en la misma casilla.
+    const exact = planByKey.get(`${sedeId}|${date}|${turn}`) || [];
+    const ambos = turn === "MANANA" || turn === "TARDE"
+      ? (planAmbosByKey.get(`${sedeId}|${date}`) || [])
+      : [];
+    return [...exact, ...ambos];
   }, [planByKey, planAmbosByKey]);
   const getAviso = useCallback((sedeId: string, date: string, turn: string) => {
     const t = turn === "MANANA" ? "M" : "T";
@@ -342,26 +353,36 @@ export default function DiarioTab() {
   };
 
   // Click on a plan slot (assign professional)
+  // Abrir el diálogo de UNA tarjeta concreta (Task 90: cada tarjeta es de un pro)
+  const openPlanDialog = (plan: PlanEntry, sedeId: string, date: string, turn: string) => {
+    const sede = sedes.find(s => s.id === sedeId);
+    const pro = professionals.find(p => p.alias === plan.professionalAlias);
+    setMoveDate(date);
+    setSlotDialog({
+      kind: "plan",
+      id: plan.id,
+      sedeId,
+      sedeName: sede?.name || "",
+      date,
+      turn: plan.turn === "TARDE" ? "Tarde" : plan.turn === "AMBOS" ? "Mañana y Tarde" : "Mañana",
+      turnRaw: turn,
+      main: plan.professionalAlias,
+      detail: pro ? `${pro.firstName} ${pro.lastName}` : "",
+    });
+  };
+
   const handleSlotClick = async (sedeId: string, date: string, turn: string) => {
-    const existing = getPlan(sedeId, date, turn);
-    if (existing) {
-      const sede = sedes.find(s => s.id === sedeId);
-      const pro = professionals.find(p => p.alias === existing.professionalAlias);
-      setMoveDate(date);
-      setSlotDialog({
-        kind: "plan",
-        id: existing.id,
-        sedeId,
-        sedeName: sede?.name || "",
-        date,
-        turn: existing.turn === "TARDE" ? "Tarde" : existing.turn === "AMBOS" ? "Mañana y Tarde" : "Mañana",
-        turnRaw: turn,
-        main: existing.professionalAlias,
-        detail: pro ? `${pro.firstName} ${pro.lastName}` : "",
-      });
+    const list = getPlans(sedeId, date, turn);
+    // Task 90: si el pro seleccionado YA tiene tarjeta en esta casilla → abrir SU diálogo.
+    const mine = selectedPro ? list.find(p => p.professionalAlias === selectedPro) : undefined;
+    if (mine) { openPlanDialog(mine, sedeId, date, turn); return; }
+    if (!selectedPro) {
+      // Sin pro seleccionado: abrir la primera tarjeta de la casilla (si hay)
+      if (list.length > 0) openPlanDialog(list[0], sedeId, date, turn);
       return;
     }
-    if (!selectedPro) return;
+    // Pro seleccionado sin tarjeta aquí → crear SU tarjeta (aunque haya tarjetas de otros
+    // pros: quedan apiladas, una por profesional)
     const sede = sedes.find(s => s.id === sedeId);
     const pro = proByAlias.get(selectedPro);
     // Validación 1: festivo/finde (igual que V.MENSUAL) — pregunta antes de asignar
@@ -372,11 +393,15 @@ export default function DiarioTab() {
     if (sede && pro && !isProAssignedToSede(pro.assignedSedes, sede.name)) {
       if (!confirm(`${pro.alias} no está adjudicado a ${sede.name}. ¿Continuar?`)) return;
     }
-    await fetch("/api/company/plan", {
+    const r = await fetch("/api/company/plan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sedeId, date, turn, professionalAlias: selectedPro }),
     });
+    if (!r.ok) {
+      const b = await r.json().catch(() => ({} as any));
+      alert(b.error || "No se pudo guardar el turno.");
+    }
     load();
   };
 
@@ -425,10 +450,12 @@ export default function DiarioTab() {
   const moveFromDialog = async () => {
     if (!slotDialog || !moveDate || moveDate === slotDialog.date) return;
     const isPlan = slotDialog.kind === "plan";
-    const conflict = isPlan
-      ? plans.some(p => p.id !== slotDialog.id && p.sedeId === slotDialog.sedeId && p.date === moveDate && p.turn === slotDialog.turnRaw)
+    // Task 90: conflicto SOLO si el MISMO profesional ya tiene tarjeta en el destino
+    const moved = isPlan ? plans.find(p => p.id === slotDialog.id) : undefined;
+    const conflict = isPlan && moved
+      ? plans.some(p => p.id !== moved.id && p.sedeId === moved.sedeId && p.date === moveDate && p.turn === moved.turn && p.professionalAlias === moved.professionalAlias)
       : avisos.some(a => a.id !== slotDialog.id && a.sedeId === slotDialog.sedeId && a.date === moveDate && a.turn === (slotDialog.turnRaw === "MANANA" ? "M" : "T"));
-    if (conflict) { alert("Ese día ya tiene una tarjeta en ese turno. Bórrala primero."); return; }
+    if (conflict) { alert("Ese profesional ya tiene una tarjeta ese día en ese turno. Bórrala primero."); return; }
     try {
       const res = await fetch(isPlan ? `/api/company/plan/${slotDialog.id}` : `/api/company/avisos/${slotDialog.id}`, {
         method: "PUT",
@@ -452,12 +479,13 @@ export default function DiarioTab() {
     const aviso = !isPlan ? avisos.find(a => a.id === data.id) : undefined;
     const card = plan || aviso;
     if (!card || card.date === targetDate) return;
+    // Task 90: conflicto SOLO si el MISMO profesional ya tiene tarjeta en el destino
     const conflict = plan
-      ? plans.some(p => p.id !== plan.id && p.sedeId === plan.sedeId && p.date === targetDate && p.turn === plan.turn)
+      ? plans.some(p => p.id !== plan.id && p.sedeId === plan.sedeId && p.date === targetDate && p.turn === plan.turn && p.professionalAlias === plan.professionalAlias)
       : aviso
         ? avisos.some(a => a.id !== aviso.id && a.sedeId === aviso.sedeId && a.date === targetDate && a.turn === aviso.turn)
         : false;
-    if (conflict) { alert("Ese día ya tiene una tarjeta en ese turno. Bórrala primero."); return; }
+    if (conflict) { alert("Ese profesional ya tiene una tarjeta ese día en ese turno. Bórrala primero."); return; }
     try {
       const res = await fetch(isPlan ? `/api/company/plan/${data.id}` : `/api/company/avisos/${data.id}`, {
         method: "PUT",
@@ -561,10 +589,10 @@ export default function DiarioTab() {
   filteredSedes.forEach(sede => {
     daysArr.forEach(d => {
       const f = fmt(d);
-      const planM = getPlan(sede.id, f, "MANANA");
-      const planT = getPlan(sede.id, f, "TARDE");
-      if (planM && proCounts[planM.professionalAlias]) proCounts[planM.professionalAlias].morning++;
-      if (planT && proCounts[planT.professionalAlias]) proCounts[planT.professionalAlias].afternoon++;
+      const plansM = getPlans(sede.id, f, "MANANA");
+      const plansT = getPlans(sede.id, f, "TARDE");
+      plansM.forEach(p => { if (proCounts[p.professionalAlias]) proCounts[p.professionalAlias].morning++; });
+      plansT.forEach(p => { if (proCounts[p.professionalAlias]) proCounts[p.professionalAlias].afternoon++; });
       const avisoM = getAviso(sede.id, f, "MANANA");
       const avisoT = getAviso(sede.id, f, "TARDE");
       if (avisoM) {
@@ -763,32 +791,40 @@ export default function DiarioTab() {
                     const f = fmt(d);
                     const we = isWE(d);
                     const fest = isFestivo(f, sede.province);
-                    const planM = getPlan(sede.id, f, "MANANA");
-                    const planT = getPlan(sede.id, f, "TARDE");
+                    const plansM = getPlans(sede.id, f, "MANANA");
+                    const plansT = getPlans(sede.id, f, "TARDE");
                     const avisoM = getAviso(sede.id, f, "MANANA");
                     const avisoT = getAviso(sede.id, f, "TARDE");
                     const isToday = f === todayStr;
 
                     // Multi-select visibility filter: dim cells where assigned pro is not in visiblePros
-                    // Multi-pro: un plan puede tener varios pros (CSV professionalAliases) — se muestra si CUALQUIERA pasa el filtro
-                    const aliasesM: string[] = planM ? ((planM as any).professionalAliases ? (planM as any).professionalAliases.split(",").map((s: string) => s.trim()).filter(Boolean) : [planM.professionalAlias]) : [];
-                    const aliasesT: string[] = planT ? ((planT as any).professionalAliases ? (planT as any).professionalAliases.split(",").map((s: string) => s.trim()).filter(Boolean) : [planT.professionalAlias]) : [];
-                    const visMatchM = !planM || visiblePros.size === 0 || aliasesM.some(a => visiblePros.has(a));
-                    const visMatchT = !planT || visiblePros.size === 0 || aliasesT.some(a => visiblePros.has(a));
-
+                    // Task 90: cada tarjeta es de UN pro; una casilla puede tener VARIAS tarjetas apiladas
+                    const visMatchList = (list: PlanEntry[]) => list.length === 0 || visiblePros.size === 0 || list.some(p => visiblePros.has(p.professionalAlias));
+                    const visMatchM = visMatchList(plansM);
+                    const visMatchT = visMatchList(plansT);
                     const dimCell = !visMatchM && !visMatchT;
+                    const chipDim = (p: PlanEntry) => (visiblePros.size > 0 && !visiblePros.has(p.professionalAlias)) ? "opacity-30" : "";
 
-                    // Resolve pro names for tooltips (Map O(1) en lugar de professionals.find() lineal × 7320 celdas)
-                    const proMObj = planM ? proByAlias.get(planM.professionalAlias) : null;
-                    const proNameM = proMObj ? `${proMObj.firstName || ''} ${proMObj.lastName || ''}`.trim() : '';
-                    const proTObj = planT ? proByAlias.get(planT.professionalAlias) : null;
-                    const proNameT = proTObj ? `${proTObj.firstName || ''} ${proTObj.lastName || ''}`.trim() : '';
-                    // Multi-pro: nombres completos de TODOS los pros (para el tooltip)
-                    const allNamesM = aliasesM.map(a => { const p = proByAlias.get(a); return p ? `${p.firstName || ''} ${p.lastName || ''}`.trim() : a; }).join(" + ");
-                    const allNamesT = aliasesT.map(a => { const p = proByAlias.get(a); return p ? `${p.firstName || ''} ${p.lastName || ''}`.trim() : a; }).join(" + ");
-                    // Multi-pro: si hay más de 1 pro, el slot crece en altura (sin h fija, con min-h)
-                    const multiM = aliasesM.length > 1;
-                    const multiT = aliasesT.length > 1;
+                    // Chip de UNA tarjeta (una por profesional; se apilan y la celda crece)
+                    const planChip = (p: PlanEntry, isMorning: boolean) => {
+                      const proObj = proByAlias.get(p.professionalAlias);
+                      const proName = proObj ? `${proObj.firstName || ''} ${proObj.lastName || ''}`.trim() : '';
+                      return (
+                        <div
+                          key={p.id}
+                          onClick={(e) => { if (suppressIfDragged(e)) return; openPlanDialog(p, sede.id, f, isMorning ? "MANANA" : "TARDE"); }}
+                          draggable
+                          data-card="1"
+                          onDragStart={(e) => { e.dataTransfer.setData("text/plain", JSON.stringify({ kind: "plan", id: p.id })); e.dataTransfer.effectAllowed = "move"; }}
+                          onDragEnd={() => setDropCell(null)}
+                          className={`${viewMode === "compact" ? "h-4 sm:h-5" : "h-5 sm:h-6"} w-[85%] rounded flex items-center justify-center ${textSize} font-bold cursor-pointer transition animate-[fadeIn_.25s_ease-out] text-black border border-white ${chipDim(p)}`}
+                          style={{ background: sede.color }}
+                          title={`${p.professionalAlias}${proName ? " - " + proName : ""}${p.turn === "AMBOS" ? " (Mañana y Tarde)" : ""}\nClick: borrar o mover · arrastra a otro día`}
+                        >
+                          {p.professionalAlias}
+                        </div>
+                      );
+                    };
 
                     return (
                       <td key={i} className={`diario-cell border-b-2 border-white/90 ${cellH} ${cellW} p-0.5 sm:p-1 ${we ? "bg-purple-500/15" : ""} ${fest ? "bg-red-500/20" : ""} ${isToday && !we && !fest ? "ring-1 ring-amber-500/50" : ""} ${dimCell ? "opacity-20" : ""} ${dropCell === `${sede.id}-${f}` ? "!ring-2 !ring-inset !ring-amber-400 bg-amber-500/20" : ""}`}
@@ -797,52 +833,60 @@ export default function DiarioTab() {
                       >
                         <div className="flex flex-col gap-0.5 items-center justify-center">
                           {sede.morningEnabled && (
-                            <div
-                              onClick={(e) => { if (suppressIfDragged(e)) return; avisoM ? openAvisoModal(sede.id, f, "MANANA") : handleSlotClick(sede.id, f, "MANANA"); }}
-                              draggable={!!(planM || avisoM)}
-                              data-card={planM || avisoM ? "1" : undefined}
-                              onDragStart={(e) => {
-                                if (avisoM) e.dataTransfer.setData("text/plain", JSON.stringify({ kind: "aviso", id: avisoM.id }));
-                                else if (planM) e.dataTransfer.setData("text/plain", JSON.stringify({ kind: "plan", id: planM.id }));
-                                e.dataTransfer.effectAllowed = "move";
-                              }}
-                              onDragEnd={() => setDropCell(null)}
-                              className={`${multiM ? "min-h-6 sm:min-h-7 flex-wrap py-0.5 px-0.5" : viewMode === "compact" ? "h-4 sm:h-5" : "h-5 sm:h-6"} w-[85%] rounded flex items-center justify-center ${textSize} font-bold cursor-pointer transition animate-[fadeIn_.25s_ease-out] ${
-                                avisoM ? getAvisoColor(avisoM.reason) :
-                                planM ? "text-black border border-white" : "text-white/20 border border-white/5"
-                              } ${!visMatchM ? "opacity-30" : ""}`}
-                              style={{
-                                background: avisoM ? undefined : (planM ? sede.color : "transparent"),
-                                borderLeft: (avisoM || planM) ? undefined : "2px solid #3b82f6"
-                              }}
-                              title={avisoM ? `${avisoM.reason || "Aviso"}${avisoM.professionalId ? " - " + (proById.get(avisoM.professionalId)?.alias || "") : " (sede)"}${avisoM.note ? `\n📝 ${avisoM.note}` : ""}\nClick: borrar o mover · arrastra a otro día` : planM ? `${aliasesM.join(" + ")} - ${allNamesM}\nClick: borrar o mover · arrastra a otro día` : "Mañana (sin asignar)"}
-                            >
-                              {avisoM ? getAvisoLabel(avisoM.reason) : (planM ? aliasesM.join("/") : "M")}
-                            </div>
+                            avisoM ? (
+                              <div
+                                onClick={(e) => { if (suppressIfDragged(e)) return; openAvisoModal(sede.id, f, "MANANA"); }}
+                                draggable
+                                data-card="1"
+                                onDragStart={(e) => { e.dataTransfer.setData("text/plain", JSON.stringify({ kind: "aviso", id: avisoM.id })); e.dataTransfer.effectAllowed = "move"; }}
+                                onDragEnd={() => setDropCell(null)}
+                                className={`${viewMode === "compact" ? "h-4 sm:h-5" : "h-5 sm:h-6"} w-[85%] rounded flex items-center justify-center ${textSize} font-bold cursor-pointer transition animate-[fadeIn_.25s_ease-out] ${getAvisoColor(avisoM.reason)}`}
+                                title={`${avisoM.reason || "Aviso"}${avisoM.professionalId ? " - " + (proById.get(avisoM.professionalId)?.alias || "") : " (sede)"}${avisoM.note ? `\n📝 ${avisoM.note}` : ""}\nClick: borrar o mover · arrastra a otro día`}
+                              >
+                                {getAvisoLabel(avisoM.reason)}
+                              </div>
+                            ) : plansM.length > 0 ? (
+                              <div className="flex flex-col gap-0.5 items-center w-full">
+                                {plansM.map(p => planChip(p, true))}
+                              </div>
+                            ) : (
+                              <div
+                                onClick={(e) => { if (suppressIfDragged(e)) return; handleSlotClick(sede.id, f, "MANANA"); }}
+                                className={`${viewMode === "compact" ? "h-4 sm:h-5" : "h-5 sm:h-6"} w-[85%] rounded flex items-center justify-center ${textSize} font-bold cursor-pointer transition text-white/20 border border-white/5`}
+                                style={{ borderLeft: "2px solid #3b82f6" }}
+                                title="Mañana (sin asignar)"
+                              >
+                                M
+                              </div>
+                            )
                           )}
                           {sede.afternoonEnabled && (
-                            <div
-                              onClick={(e) => { if (suppressIfDragged(e)) return; avisoT ? openAvisoModal(sede.id, f, "TARDE") : handleSlotClick(sede.id, f, "TARDE"); }}
-                              draggable={!!(planT || avisoT)}
-                              data-card={planT || avisoT ? "1" : undefined}
-                              onDragStart={(e) => {
-                                if (avisoT) e.dataTransfer.setData("text/plain", JSON.stringify({ kind: "aviso", id: avisoT.id }));
-                                else if (planT) e.dataTransfer.setData("text/plain", JSON.stringify({ kind: "plan", id: planT.id }));
-                                e.dataTransfer.effectAllowed = "move";
-                              }}
-                              onDragEnd={() => setDropCell(null)}
-                              className={`${multiT ? "min-h-6 sm:min-h-7 flex-wrap py-0.5 px-0.5" : viewMode === "compact" ? "h-4 sm:h-5" : "h-5 sm:h-6"} w-[85%] rounded flex items-center justify-center ${textSize} font-bold cursor-pointer transition animate-[fadeIn_.25s_ease-out] ${
-                                avisoT ? getAvisoColor(avisoT.reason) :
-                                planT ? "text-black border border-white" : "text-white/20 border border-white/5"
-                              } ${!visMatchT ? "opacity-30" : ""}`}
-                              style={{
-                                background: avisoT ? undefined : (planT ? sede.color : "transparent"),
-                                borderLeft: (avisoT || planT) ? undefined : "2px solid #f59e0b"
-                              }}
-                              title={avisoT ? `${avisoT.reason || "Aviso"}${avisoT.professionalId ? " - " + (proById.get(avisoT.professionalId)?.alias || "") : " (sede)"}${avisoT.note ? `\n📝 ${avisoT.note}` : ""}\nClick: borrar o mover · arrastra a otro día` : planT ? `${aliasesT.join(" + ")} - ${allNamesT}\nClick: borrar o mover · arrastra a otro día` : "Tarde (sin asignar)"}
-                            >
-                              {avisoT ? getAvisoLabel(avisoT.reason) : (planT ? aliasesT.join("/") : "T")}
-                            </div>
+                            avisoT ? (
+                              <div
+                                onClick={(e) => { if (suppressIfDragged(e)) return; openAvisoModal(sede.id, f, "TARDE"); }}
+                                draggable
+                                data-card="1"
+                                onDragStart={(e) => { e.dataTransfer.setData("text/plain", JSON.stringify({ kind: "aviso", id: avisoT.id })); e.dataTransfer.effectAllowed = "move"; }}
+                                onDragEnd={() => setDropCell(null)}
+                                className={`${viewMode === "compact" ? "h-4 sm:h-5" : "h-5 sm:h-6"} w-[85%] rounded flex items-center justify-center ${textSize} font-bold cursor-pointer transition animate-[fadeIn_.25s_ease-out] ${getAvisoColor(avisoT.reason)}`}
+                                title={`${avisoT.reason || "Aviso"}${avisoT.professionalId ? " - " + (proById.get(avisoT.professionalId)?.alias || "") : " (sede)"}${avisoT.note ? `\n📝 ${avisoT.note}` : ""}\nClick: borrar o mover · arrastra a otro día`}
+                              >
+                                {getAvisoLabel(avisoT.reason)}
+                              </div>
+                            ) : plansT.length > 0 ? (
+                              <div className="flex flex-col gap-0.5 items-center w-full">
+                                {plansT.map(p => planChip(p, false))}
+                              </div>
+                            ) : (
+                              <div
+                                onClick={(e) => { if (suppressIfDragged(e)) return; handleSlotClick(sede.id, f, "TARDE"); }}
+                                className={`${viewMode === "compact" ? "h-4 sm:h-5" : "h-5 sm:h-6"} w-[85%] rounded flex items-center justify-center ${textSize} font-bold cursor-pointer transition text-white/20 border border-white/5`}
+                                style={{ borderLeft: "2px solid #f59e0b" }}
+                                title="Tarde (sin asignar)"
+                              >
+                                T
+                              </div>
+                            )
                           )}
                         </div>
                       </td>
