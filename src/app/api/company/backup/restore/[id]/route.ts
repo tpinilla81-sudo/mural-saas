@@ -45,8 +45,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const payload = JSON.parse(backup.data) as {
       sedes: Array<{ name: string; city?: string; province?: string; task?: string; color?: string; order?: number; morningEnabled?: boolean; afternoonEnabled?: boolean }>;
       professionals: Array<{ alias: string; firstName: string; lastName: string; type?: string; category?: string; permissions?: string; assignedSedes?: string; startDate?: string; endDate?: string }>;
-      plans: Array<{ sedeName: string; date: string; turn: string; professionalAlias: string; notes?: string; order?: number }>;
-      avisos: Array<{ date: string; professionalAlias: string | null; sedeName: string; turn: string; reason?: string; note?: string; order?: number }>;
+      plans: Array<{ sedeName: string; sedeTask?: string; date: string; turn: string; professionalAlias: string; professionalAliases?: string; notes?: string; order?: number }>;
+      avisos: Array<{ date: string; professionalAlias: string | null; sedeName: string; sedeTask?: string; turn: string; reason?: string; note?: string; order?: number }>;
       holidays: Array<{ province: string; date: string }>;
     };
 
@@ -133,11 +133,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           create: {
             companyId, sedeId, date: p.date, turn: p.turn,
             professionalAlias: p.professionalAlias,
+            professionalAliases: p.professionalAliases || "", // CSV multi-pro
             notes: p.notes || "",
             order: p.order ?? -1,
           },
           update: {
             professionalAlias: p.professionalAlias,
+            professionalAliases: p.professionalAliases || "",
             notes: p.notes || "",
             order: p.order ?? -1,
           },

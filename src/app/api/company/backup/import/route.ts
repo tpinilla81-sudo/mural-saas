@@ -108,11 +108,13 @@ export async function POST(req: Request) {
           create: {
             companyId, sedeId, date: p.date, turn: p.turn,
             professionalAlias: p.professionalAlias,
+            professionalAliases: p.professionalAliases || "", // CSV multi-pro
             notes: p.notes || "",
             order: p.order ?? -1,
           },
           update: {
             professionalAlias: p.professionalAlias,
+            professionalAliases: p.professionalAliases || "",
             notes: p.notes || "",
             order: p.order ?? -1,
           },

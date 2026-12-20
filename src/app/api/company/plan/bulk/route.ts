@@ -7,9 +7,9 @@ export async function POST(req: Request) {
   if (error) return NextResponse.json({ error }, { status });
 
   const companyId = user!.companyId!;
-  const body = await req.json(); // { assignments: [{ sedeId, date, turn, professionalAlias }], removals: [id] }
+  const body = await req.json(); // { assignments: [{ sedeId, date, turn, professionalAlias, professionalAliases? }], removals: [id] }
 
-  const results = { created: 0, updated: 0, removed: 0 };
+  const results = { created: 0, updated: 0, removed: 0, merged: 0 };
 
   // Remove assignments
   if (body.removals?.length) {
@@ -23,26 +23,29 @@ export async function POST(req: Request) {
   if (body.assignments?.length) {
     for (const a of body.assignments) {
       try {
-        // Comprobar si ya existe un turno en esa sede/fecha/turno
+        // Multi-pro (Task 89): una casilla puede llevar varios profesionales en el CSV.
+        // Si ya hay tarjeta en esa casilla → AÑADIR los pros que falten (no sobrescribir).
+        const newAliases: string[] = (a.professionalAliases && String(a.professionalAliases).trim()
+          ? String(a.professionalAliases).split(",")
+          : [a.professionalAlias]
+        ).map((s: string) => s.trim()).filter(Boolean);
+        const mainAlias = newAliases[0] || a.professionalAlias;
         const existing = await db.plan.findUnique({
           where: { sedeId_date_turn: { sedeId: a.sedeId, date: a.date, turn: a.turn } },
         });
-        if (existing && existing.professionalAlias !== a.professionalAlias) {
-          // Ya hay un turno de OTRO profesional — NO sobrescribir, devolver conflicto en el resultado
-          results.conflicts = results.conflicts || [];
-          results.conflicts.push({ date: a.date, turn: a.turn, existingPro: existing.professionalAlias, newPro: a.professionalAlias });
-          continue; // saltar, no sobrescribir
-        }
         if (existing) {
-          // Mismo profesional: actualizar
+          const current = (existing.professionalAliases || existing.professionalAlias || "")
+            .split(",").map((s: string) => s.trim()).filter(Boolean);
+          const added = newAliases.filter((x: string) => !current.includes(x));
+          const merged = [...current, ...added];
           await db.plan.update({
             where: { id: existing.id },
-            data: { professionalAlias: a.professionalAlias },
+            data: { professionalAlias: merged[0] || mainAlias, professionalAliases: merged.join(",") },
           });
-          results.updated++;
+          if (added.length) results.merged++; else results.updated++;
         } else {
           await db.plan.create({
-            data: { companyId, sedeId: a.sedeId, date: a.date, turn: a.turn, professionalAlias: a.professionalAlias },
+            data: { companyId, sedeId: a.sedeId, date: a.date, turn: a.turn, professionalAlias: mainAlias, professionalAliases: newAliases.join(",") },
           });
           results.created++;
         }

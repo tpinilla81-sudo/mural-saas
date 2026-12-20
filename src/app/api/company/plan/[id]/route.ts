@@ -24,7 +24,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       return NextResponse.json({ error: "Turno inválido" }, { status: 400 });
     }
     // El plan debe pertenecer a la empresa del usuario (seguridad)
-    const existing = await db.plan.findUnique({ where: { id }, select: { companyId: true } });
+    const existing = await db.plan.findUnique({ where: { id } });
     if (!existing || existing.companyId !== user!.companyId) {
       return NextResponse.json({ error: "No encontrado" }, { status: 404 });
     }
@@ -33,7 +33,29 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       return NextResponse.json(plan);
     } catch (e: any) {
       if (e.code === "P2002") {
-        // Ya existe otro plan con esa sede+fecha+turno (unique) → conflicto
+        // Ya existe otra tarjeta con esa sede+fecha+turno (unique) → FUSIONAR (multi-pro):
+        // los profesionales de esta tarjeta pasan al CSV de la existente y esta se borra.
+        // Nada se pierde (ni profesionales ni notas).
+        const other = await db.plan.findUnique({
+          where: { sedeId_date_turn: { sedeId: existing.sedeId, date: existing.date, turn } },
+        });
+        if (other && other.id !== id) {
+          const curAliases = (existing.professionalAliases || existing.professionalAlias || "")
+            .split(",").map((s: string) => s.trim()).filter(Boolean);
+          const otherAliases = (other.professionalAliases || other.professionalAlias || "")
+            .split(",").map((s: string) => s.trim()).filter(Boolean);
+          const merged = [...otherAliases, ...curAliases.filter((a: string) => !otherAliases.includes(a))];
+          // Notas: concatenar si vienen de ambos lados
+          const a = (other.notes || "").trim();
+          const b = (existing.notes || "").trim();
+          const notes = a && b && !a.includes(b) ? `${a} · ${b}` : (a || b);
+          const updated = await db.plan.update({
+            where: { id: other.id },
+            data: { professionalAlias: merged[0] || other.professionalAlias, professionalAliases: merged.join(","), notes },
+          });
+          await db.plan.delete({ where: { id } });
+          return NextResponse.json({ ...updated, result: "merged", mergedFrom: id });
+        }
         return NextResponse.json({ error: "conflict" }, { status: 409 });
       }
       throw e;
@@ -58,12 +80,22 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       return NextResponse.json({ error: "Fecha inválida" }, { status: 400 });
     }
-    const existing = await db.plan.findUnique({ where: { id }, select: { companyId: true } });
+    const existing = await db.plan.findUnique({ where: { id } });
     if (!existing || existing.companyId !== user!.companyId) {
       return NextResponse.json({ error: "No encontrado" }, { status: 404 });
     }
-    const plan = await db.plan.update({ where: { id }, data: { date, order: -1 } });
-    return NextResponse.json(plan);
+    try {
+      const plan = await db.plan.update({ where: { id }, data: { date, order: -1 } });
+      return NextResponse.json(plan);
+    } catch (e: any) {
+      if (e.code === "P2002") {
+        return NextResponse.json({
+          error: "Ya existe una tarjeta en esa sede/fecha/turno de destino. No se puede mover encima.",
+          conflict: true,
+        }, { status: 409 });
+      }
+      throw e;
+    }
   }
 
   return NextResponse.json({ error: "Sin cambios" }, { status: 400 });

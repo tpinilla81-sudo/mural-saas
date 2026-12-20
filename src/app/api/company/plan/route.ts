@@ -43,31 +43,47 @@ export async function POST(req: Request) {
   const body = await req.json();
 
   try {
-    // ANTES de crear o sobrescribir, comprobar si ya existe un turno en esa sede/fecha/turno.
-    // Si existe y es de OTRO profesional, NO sobrescribir — devolver error.
-    // Si existe y es del MISMO profesional, sobrescribir (es un update normal).
-    // Si no existe, crear nuevo.
+    // Multi-profesional (Task 88/89): una casilla (sede/fecha/turno) tiene UNA tarjeta
+    // que puede llevar VARIOS profesionales (CSV professionalAliases).
+    // Reglas:
+    //   · Casilla libre → crear tarjeta nueva.
+    //   · Casilla ocupada → AÑADIR los profesionales que falten al CSV de la tarjeta
+    //     existente (no se sobrescribe ni se pierde nadie). Si ya están todos, no cambia nada.
+    //   · notes (opcional): al crear se guarda; al añadir a una tarjeta con notas se CONCATENA.
+    const newAliases: string[] = (body.professionalAliases && String(body.professionalAliases).trim()
+      ? String(body.professionalAliases).split(",")
+      : [body.professionalAlias]
+    ).map((s: string) => s.trim()).filter(Boolean);
+    const mainAlias = newAliases[0] || body.professionalAlias;
+    if (!body.sedeId || !body.date || !body.turn || !mainAlias) {
+      return NextResponse.json({ error: "Faltan campos: sedeId, date, turn, professionalAlias" }, { status: 400 });
+    }
+    const notes = typeof body.notes === "string" ? body.notes.slice(0, 2000) : "";
+
     const existing = await db.plan.findUnique({
       where: { sedeId_date_turn: { sedeId: body.sedeId, date: body.date, turn: body.turn } },
     });
-    if (existing && existing.professionalAlias !== body.professionalAlias) {
-      // Ya hay un turno de otro profesional en esa sede/fecha/turno.
-      // Buscar el nombre de la sede para el mensaje.
-      const sede = await db.sede.findUnique({ where: { id: body.sedeId }, select: { name: true, task: true } });
-      return NextResponse.json({
-        error: `Ya existe un turno de ${existing.professionalAlias} en ${sede?.name || ''} / ${sede?.task || ''} el ${body.date} (${body.turn === 'MANANA' ? 'Mañana' : 'Tarde'}). No se puede sobrescribir.`,
-        conflict: true,
-        existingId: existing.id,
-        existingPro: existing.professionalAlias,
-      }, { status: 409 });
-    }
     if (existing) {
-      // Mismo profesional: sobrescribir (actualizar nota si viene)
+      const current = (existing.professionalAliases || existing.professionalAlias || "")
+        .split(",").map((s: string) => s.trim()).filter(Boolean);
+      const added = newAliases.filter((a: string) => !current.includes(a));
+      const merged = [...current, ...added];
+      // Notas: si vienen notas nuevas, se añaden al final de las existentes (sin duplicar)
+      let finalNotes = existing.notes || "";
+      if (notes) {
+        finalNotes = finalNotes
+          ? (finalNotes.includes(notes) ? finalNotes : `${finalNotes} · ${notes}`)
+          : notes;
+      }
       const plan = await db.plan.update({
         where: { id: existing.id },
-        data: { professionalAlias: body.professionalAlias, professionalAliases: body.professionalAliases || "" },
+        data: {
+          professionalAlias: merged[0] || mainAlias,
+          professionalAliases: merged.join(","),
+          notes: finalNotes,
+        },
       });
-      return NextResponse.json(plan);
+      return NextResponse.json({ ...plan, result: "merged", added, existingPros: current });
     }
     const plan = await db.plan.create({
       data: {
@@ -75,11 +91,12 @@ export async function POST(req: Request) {
         sedeId: body.sedeId,
         date: body.date,
         turn: body.turn,
-        professionalAlias: body.professionalAlias,
-        professionalAliases: body.professionalAliases || "",
+        professionalAlias: mainAlias,
+        professionalAliases: newAliases.join(","),
+        notes,
       },
     });
-    return NextResponse.json(plan, { status: 201 });
+    return NextResponse.json({ ...plan, result: "created" }, { status: 201 });
   } catch (e: any) {
     return NextResponse.json({ error: "No se pudo crear el turno: " + (e?.message || String(e)) }, { status: 500 });
   }

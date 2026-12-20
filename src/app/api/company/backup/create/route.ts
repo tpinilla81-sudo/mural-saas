@@ -68,6 +68,7 @@ export async function POST(req: Request) {
           date: p.date,
           turn: p.turn,
           professionalAlias: p.professionalAlias,
+          professionalAliases: p.professionalAliases || "", // CSV multi-pro (ej. "JM,AS")
           notes: p.notes,
           order: p.order,
         };
